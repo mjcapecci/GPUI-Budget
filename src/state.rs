@@ -341,7 +341,10 @@ impl AppState {
 
     /// Replace all data with the backup at `src`, then reload.
     pub fn restore_from(&mut self, src: &Path, cx: &mut Context<Self>) -> Result<()> {
-        let result = self.db.restore_from(src).and_then(|()| self.reload());
+        // Reload even after a failure, so the UI matches the open database.
+        let restored = self.db.restore_from(src);
+        let reloaded = self.reload();
+        let result = restored.and(reloaded);
         let result = self.report(result);
         cx.notify();
         result

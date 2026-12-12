@@ -192,54 +192,76 @@ impl Db {
     }
 
     /// Writes a consistent copy of the database to `dest`, replacing any
-    /// file already there.
+    /// file already there. The copy is written beside `dest` first, so a
+    /// failure leaves an existing file at `dest` untouched.
     pub fn backup_to(&self, dest: &Path) -> Result<()> {
-        if dest.exists() {
-            std::fs::remove_file(dest).with_context(|| format!("replacing {}", dest.display()))?;
+        if self.path.as_deref().is_some_and(|p| same_file(p, dest)) {
+            bail!("choose a file other than the database itself");
         }
+        let tmp = sibling(dest, ".tmp");
+        std::fs::remove_file(&tmp).ok();
         self.conn
-            .execute("VACUUM INTO ?1", [dest.to_string_lossy()])
-            .with_context(|| format!("backing up database to {}", dest.display()))?;
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+            .with_context(|| format!("backing up database to {}", dest.display()))
+            .inspect_err(|_| {
+                std::fs::remove_file(&tmp).ok();
+            })?;
+        std::fs::rename(&tmp, dest)
+            .with_context(|| format!("replacing {}", dest.display()))
+            .inspect_err(|_| {
+                std::fs::remove_file(&tmp).ok();
+            })?;
         Ok(())
     }
 
     /// Replaces the database with the backup at `src`. The backup is checked
-    /// first, and the current data is kept next to the database as
-    /// `<name>.before-restore`. A backup from an older version is migrated.
+    /// and migrated on a copy first, so on any failure the open database is
+    /// untouched. The current data is kept next to the database as
+    /// `<name>.before-restore`; an earlier such file is renamed with a
+    /// timestamp rather than overwritten.
     pub fn restore_from(&mut self, src: &Path) -> Result<()> {
         let path = self
             .path
             .clone()
             .context("an in-memory database can't be restored")?;
+        if same_file(src, &path) {
+            bail!("that is the current database; choose a backup file");
+        }
         validate_backup(src)?;
 
-        let mut name = path.file_name().unwrap_or_default().to_owned();
-        name.push(".before-restore");
-        let saved = path.with_file_name(name);
+        // Work on a copy, so `src` may be the `.before-restore` file.
+        let staged = sibling(&path, ".restoring");
+        std::fs::copy(src, &staged).with_context(|| format!("copying {}", src.display()))?;
+        let result = self.swap_in(&path, &staged);
+        std::fs::remove_file(&staged).ok();
+        result
+    }
+
+    fn swap_in(&mut self, path: &Path, staged: &Path) -> Result<()> {
+        // Migrate the copy and make sure it opens, then close it again.
+        let conn = Connection::open(staged)?;
+        drop(Self::init(conn, Some(staged.to_path_buf()))?);
+
+        let saved = sibling(path, ".before-restore");
+        if saved.exists() {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let mut aside = sibling(path, &format!(".before-restore-{stamp}"));
+            let mut n = 1;
+            while aside.exists() {
+                aside = sibling(path, &format!(".before-restore-{stamp}-{n}"));
+                n += 1;
+            }
+            std::fs::rename(&saved, &aside)
+                .with_context(|| format!("keeping {}", saved.display()))?;
+        }
         self.backup_to(&saved)?;
 
-        // Release the live file before replacing it.
-        self.conn = Connection::open_in_memory()?;
-        match copy_over(src, &path).and_then(|()| Db::open(&path)) {
-            Ok(db) => {
-                *self = db;
-                Ok(())
-            }
-            Err(e) => {
-                // Put the previous data back so the app keeps working.
-                let back = copy_over(&saved, &path).and_then(|()| Db::open(&path));
-                match back {
-                    Ok(db) => {
-                        *self = db;
-                        Err(e.context("restoring from backup"))
-                    }
-                    Err(_) => Err(e.context(format!(
-                        "restoring from backup failed; your previous data is in {}",
-                        saved.display()
-                    ))),
-                }
-            }
-        }
+        // The old connection stays usable until the new file is in place.
+        std::fs::rename(staged, path).with_context(|| format!("replacing {}", path.display()))?;
+        let reopened = Db::open(path)
+            .context("the backup was restored but could not be opened; please restart the app")?;
+        *self = reopened;
+        Ok(())
     }
 
     // MARK: Settings
@@ -1136,20 +1158,23 @@ fn validate_backup(src: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `src` over `dest` via a temporary file, so `dest` is never left
-/// half-written, and removes the old database's journal files.
-fn copy_over(src: &Path, dest: &Path) -> Result<()> {
-    let mut name = dest.file_name().unwrap_or_default().to_owned();
-    name.push(".restoring");
-    let tmp = dest.with_file_name(name);
-    std::fs::copy(src, &tmp).with_context(|| format!("copying {}", src.display()))?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut n = dest.file_name().unwrap_or_default().to_owned();
-        n.push(suffix);
-        std::fs::remove_file(dest.with_file_name(n)).ok();
-    }
-    std::fs::rename(&tmp, dest).with_context(|| format!("replacing {}", dest.display()))?;
-    Ok(())
+/// `path` with `suffix` appended to its file name.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Whether two paths name the same file, even if one doesn't exist yet.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolve = |p: &Path| {
+        p.canonicalize().or_else(|_| {
+            let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+            let dir = dir.unwrap_or(Path::new(".")).canonicalize()?;
+            Ok::<_, std::io::Error>(dir.join(p.file_name().unwrap_or_default()))
+        })
+    };
+    matches!((resolve(a), resolve(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// How a merchant is looked up in `merchant_categories`: trimmed and
@@ -2385,6 +2410,88 @@ mod tests {
         drop(conn);
         db.restore_from(&old).unwrap();
         assert_eq!(schema_version(&db.conn).unwrap(), MIGRATIONS.len() as i64);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restoring_the_before_restore_file_undoes_the_restore() {
+        let dir = temp_dir("undo");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("One", CategoryKind::Expense).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        db.add_category("Two", CategoryKind::Expense).unwrap();
+
+        db.restore_from(&backup).unwrap();
+        assert!(!category_names(&db).contains(&"Two".to_string()));
+        db.restore_from(&dir.join("budget.db.before-restore"))
+            .unwrap();
+        assert!(category_names(&db).contains(&"Two".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_restore_keeps_the_first_before_restore_file() {
+        let dir = temp_dir("twice");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        db.add_category("First", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+        db.add_category("Second", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains(".before-restore") {
+                found.push(category_names(&Db::open(&path).unwrap()));
+            }
+        }
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|n| n.contains(&"First".to_string())));
+        assert!(found.iter().any(|n| n.contains(&"Second".to_string())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_the_live_database_as_a_source_or_destination() {
+        let dir = temp_dir("live");
+        let path = dir.join("budget.db");
+        let mut db = Db::open(&path).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        assert!(db.backup_to(&path).is_err());
+        assert!(db.restore_from(&path).is_err());
+        // Still the same, working database.
+        db.add_category("More", CategoryKind::Expense).unwrap();
+        assert!(category_names(&Db::open(&path).unwrap()).contains(&"More".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_backup_keeps_the_existing_file() {
+        let dir = temp_dir("keepold");
+        let db = Db::open(&dir.join("budget.db")).unwrap();
+        let dest = dir.join("backup.db");
+        std::fs::write(&dest, "previous").unwrap();
+        // A directory in the way makes the final replace fail.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(db.backup_to(&blocked).is_err());
+        assert!(!sibling(&blocked, ".tmp").exists());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "previous");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_restore_leaves_the_open_database_working() {
+        let dir = temp_dir("failrestore");
+        let path = dir.join("budget.db");
+        let mut db = Db::open(&path).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        db.restore_from(&dir.join("missing.db")).unwrap_err();
+        db.add_category("More", CategoryKind::Expense).unwrap();
+        assert!(category_names(&Db::open(&path).unwrap()).contains(&"More".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
