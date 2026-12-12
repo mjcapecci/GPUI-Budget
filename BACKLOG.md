@@ -71,6 +71,16 @@ list.
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
 
+### BUD-7: Month-over-month trends
+
+**Status:** Done · **Priority:** Low
+
+**Problem:** Summary only shows the selected month.
+
+**Shipped:**
+- [x] A 6–12 month spending chart on Summary.
+- [x] "vs. last month" change on the Income, Expenses and Net cards.
+
 ### BUD-6: Rename categories and payment methods
 
 **Status:** Done
