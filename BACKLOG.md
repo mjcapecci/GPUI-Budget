@@ -125,7 +125,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
-| BUD-8 | Jump to current month | 2026-12-12 | #TBD |
+| BUD-8 | Jump to current month | 2026-12-12 | #9 |
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
