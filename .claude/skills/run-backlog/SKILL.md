@@ -47,7 +47,10 @@ If it reports `BLOCKED`, log the reason, mark the item **blocked** and move on.
 
 ### 2. CI
 
-Wait with `gh pr checks <pr> --watch --fail-fast` (timeout 600000; run it
+If the PR is still a draft, `SendMessage` the implementer to finish its step 9.
+Drafts report a skipped `check`, so first wait until `check` is no longer
+skipped: `gh pr checks <pr> --json name,state -q '.[] | select(.name=="check") | .state'`
+(poll every 15s, up to 2 minutes). Then wait with `gh pr checks <pr> --watch --fail-fast` (timeout 600000; run it
 again if it times out). If a check fails, get the log with
 `gh run view <run-id> --log-failed | tail -150`. If you have rounds left,
 `SendMessage` the same implementer with the failure; otherwise go to
