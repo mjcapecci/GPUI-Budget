@@ -99,6 +99,10 @@ impl AppState {
         self.apply(cx, |db| db.add_category(&name, kind).map(|_| ()));
     }
 
+    pub fn rename_category(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        self.apply(cx, |db| db.rename_category(id, &name));
+    }
+
     pub fn delete_category(&mut self, id: i64, cx: &mut Context<Self>) {
         self.apply(cx, |db| db.delete_category(id).map(|_| ()));
     }
@@ -109,6 +113,10 @@ impl AppState {
 
     pub fn add_payment_method(&mut self, name: String, cx: &mut Context<Self>) {
         self.apply(cx, |db| db.add_payment_method(&name).map(|_| ()));
+    }
+
+    pub fn rename_payment_method(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        self.apply(cx, |db| db.rename_payment_method(id, &name));
     }
 
     pub fn delete_payment_method(&mut self, id: i64, cx: &mut Context<Self>) {
