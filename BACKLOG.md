@@ -109,7 +109,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
-| BUD-4 | CSV export and backup/restore | 2026-12-12 | #TBD |
+| BUD-4 | CSV export and backup/restore | 2026-12-12 | #11 |
 | BUD-8 | Jump to current month | 2026-12-12 | #9 |
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
