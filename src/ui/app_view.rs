@@ -231,6 +231,7 @@ impl AppView {
 
     fn render_month_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let month = self.state.read(cx).month;
+        let viewing_other = month != crate::model::Month::current();
         h_flex()
             .gap_1()
             .p_0p5()
@@ -267,6 +268,19 @@ impl AppView {
                             .update(cx, |s, cx| s.set_month(s.month.next(), cx));
                     })),
             )
+            .when(viewing_other, |this| {
+                this.child(
+                    Button::new("today-month")
+                        .ghost()
+                        .compact()
+                        .label("Today")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |s, cx| {
+                                s.set_month(crate::model::Month::current(), cx)
+                            });
+                        })),
+                )
+            })
     }
 }
 

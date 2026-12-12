@@ -13,7 +13,6 @@ A `Blocked` item has a **Blocked:** line saying what it's waiting on.
 | [BUD-5](#bud-5-keyboard-shortcuts) | Keyboard shortcuts | To do | Medium |
 | [BUD-6](#bud-6-rename-categories-and-payment-methods) | Rename categories and payment methods | To do | Low |
 | [BUD-7](#bud-7-month-over-month-trends) | Month-over-month trends | To do | Low |
-| [BUD-8](#bud-8-jump-to-current-month) | Jump to current month | To do | Low |
 | [BUD-9](#bud-9-totals-for-the-shown-transactions) | Totals for the shown transactions | To do | Low |
 | [BUD-10](#bud-10-visual-refresh) | Visual refresh | In progress | Low |
 
@@ -78,16 +77,6 @@ history is lost.
 
 ---
 
-## BUD-8: Jump to current month
-
-**Status:** To do · **Priority:** Low
-
-**Acceptance criteria:**
-- [ ] A "Today" button in the month switcher, shown when browsing another
-      month.
-
----
-
 ## BUD-9: Totals for the shown transactions
 
 **Status:** To do · **Priority:** Low
@@ -136,9 +125,16 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
+| BUD-8 | Jump to current month | 2026-12-12 | #9 |
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
+
+### BUD-8: Jump to current month
+
+**Shipped:**
+- [x] A "Today" button in the month switcher, shown when browsing another
+      month.
 
 ### BUD-3: Recurring transactions
 
