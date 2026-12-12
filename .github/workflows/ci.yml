@@ -1,9 +1,12 @@
 name: CI
 
-# Checks every pull request and every push to dev. Branch rules on dev and
-# main require the "check" job to pass before a pull request can merge.
+# Checks every ready pull request and every push to dev. Branch rules on dev
+# and main require the "check" job to pass before a pull request can merge.
+# Draft pull requests skip the job; marking one ready runs it. The push to dev
+# stays: it warms the Rust cache that pull request runs restore from.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [dev]
 
@@ -16,6 +19,9 @@ concurrency:
 
 jobs:
   check:
+    # A skipped job reports success, but a draft can't merge, so this never
+    # lets anything through.
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

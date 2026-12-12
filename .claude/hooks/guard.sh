@@ -12,13 +12,37 @@ block() {
   exit 2
 }
 
-# Paths only a person may change.
+# Paths only a person may change, relative to the repository root.
 protected='(^|/)(\.github|\.claude)/|(^|/)CLAUDE\.md$'
+
+# Agent worktrees live in .claude/worktrees/ of the main checkout, so their
+# absolute paths contain .claude/ even for files like src/db.rs.
+
+# Prints a file path relative to the root of the repository or worktree that
+# contains it. Prints the path unchanged if there's no repository, or if the
+# relative path would step outside the root with "..".
+repo_relative() {
+  local path=$1 dir=$1 rest="" root full rel
+  while [[ -n "$dir" && ! -d "$dir" ]]; do
+    rest="/$(basename "$dir")$rest"
+    dir=$(dirname "$dir")
+  done
+  dir=$(cd "$dir" 2>/dev/null && pwd -P) || { echo "$path"; return; }
+  root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || { echo "$path"; return; }
+  root=$(cd "$root" && pwd -P)
+  full="$dir$rest"
+  rel=${full#"$root"/}
+  if [[ "$rel" == "$full" || "/$rel/" == *"/../"* ]]; then
+    echo "$path"
+  else
+    echo "$rel"
+  fi
+}
 
 case "$tool" in
   Edit|Write|NotebookEdit|MultiEdit)
     path=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // ""' <<<"$input")
-    if [[ "$path" =~ $protected ]]; then
+    if [[ "$(repo_relative "$path")" =~ $protected ]]; then
       block "$path is maintained by a person. Describe the change you need in the PR instead."
     fi
     exit 0
@@ -29,11 +53,20 @@ esac
 
 cmd=$(jq -r '.tool_input.command // ""' <<<"$input")
 
+# Paths into a worktree are checked relative to the worktree, so strip the
+# ".../.claude/worktrees/<name>/" prefix. Leaving a worktree with ".." could
+# reach the main checkout's .claude/, so that's refused outright.
+if [[ "$cmd" =~ \.claude/worktrees/[^[:space:]]*\.\. ]]; then
+  block "paths that use .. inside .claude/worktrees/ aren't allowed. Use a path inside the worktree."
+fi
+worktree_prefix=$'[^[:space:]"\'=]*\\.claude/worktrees/[^./[:space:]][^/[:space:]]*/?'
+writes=$(sed -E "s#$worktree_prefix##g" <<<"$cmd")
+
 # Writing to protected paths from the shell.
-if [[ "$cmd" =~ \>[[:space:]]*[^[:space:]]*(\.github|\.claude)/ ]] ||
-   [[ "$cmd" =~ \>[[:space:]]*[^[:space:]]*CLAUDE\.md ]] ||
-   [[ "$cmd" =~ (sed|perl)[[:space:]]+(-[a-zA-Z]*[[:space:]]+)*-i.*(\.github/|\.claude/|CLAUDE\.md) ]] ||
-   [[ "$cmd" =~ (^|[[:space:];&|])(tee|mv|cp|rm|touch|ln|chmod)[[:space:]].*(\.github/|\.claude/|CLAUDE\.md) ]]; then
+if [[ "$writes" =~ \>[[:space:]]*[^[:space:]]*(\.github|\.claude)/ ]] ||
+   [[ "$writes" =~ \>[[:space:]]*[^[:space:]]*CLAUDE\.md ]] ||
+   [[ "$writes" =~ (sed|perl)[[:space:]]+(-[a-zA-Z]*[[:space:]]+)*-i.*(\.github/|\.claude/|CLAUDE\.md) ]] ||
+   [[ "$writes" =~ (^|[[:space:];&|])(tee|mv|cp|rm|touch|ln|chmod)[[:space:]].*(\.github/|\.claude/|CLAUDE\.md) ]]; then
   block "the command writes to .github/, .claude/ or CLAUDE.md, which only a person may change."
 fi
 
