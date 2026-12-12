@@ -90,7 +90,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
-| BUD-5 | Keyboard shortcuts | 2026-12-12 | #TBD |
+| BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
 | BUD-4 | CSV export and backup/restore | 2026-12-12 | #11 |
 | BUD-8 | Jump to current month | 2026-12-12 | #9 |
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
