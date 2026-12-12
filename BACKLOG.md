@@ -51,7 +51,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
-| BUD-9 | Totals for the shown transactions | 2026-12-12 | #TBD |
+| BUD-9 | Totals for the shown transactions | 2026-12-12 | #15 |
 | BUD-7 | Month-over-month trends | 2026-12-12 | #14 |
 | BUD-6 | Rename categories and payment methods | 2026-12-12 | #13 |
 | BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
