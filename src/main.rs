@@ -1,4 +1,5 @@
 mod db;
+mod export;
 mod import;
 mod model;
 mod state;
@@ -28,6 +29,7 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            ui::install_theme(cx);
             ui::bind_keys(cx);
 
             let state = cx.new(|_| AppState::new(db));

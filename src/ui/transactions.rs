@@ -1,4 +1,4 @@
-use chrono::{Days, Local, NaiveDate};
+use chrono::{Datelike as _, Days, Local, NaiveDate};
 use gpui_kit::component::button::*;
 use gpui_kit::component::calendar::Date;
 use gpui_kit::component::checkbox::Checkbox;
@@ -14,14 +14,17 @@ use gpui_kit::*;
 use std::cmp::Ordering;
 use std::time::Duration;
 
-use super::{field, text_input, truncated_text};
+use super::{
+    amount_color, callout, card, card_title, field, hint, signed_amount, tabular_figures,
+    text_input, truncated_text,
+};
 use crate::model::{
-    Category, CategoryKind, DueTransaction, Frequency, Money, Month, PaymentMethod, Transaction,
-    TransactionInput, UNASSIGNED,
+    Category, CategoryKind, DueTransaction, Frequency, ListTotals, Money, Month, PaymentMethod,
+    Transaction, TransactionInput, UNASSIGNED,
 };
 use crate::state::{AppState, Repeat};
 
-actions!(transactions, [UndoDelete]);
+actions!(transactions, [UndoDelete, CancelEdit]);
 
 const CONTEXT: &str = "TransactionsView";
 
@@ -29,9 +32,12 @@ const CONTEXT: &str = "TransactionsView";
 const UNDO_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// ⌘Z on the Transactions page restores the last deleted transaction. Text
-/// inputs on the page keep their own undo.
+/// inputs on the page keep their own undo. Esc cancels an edit.
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-z", UndoDelete, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("secondary-z", UndoDelete, Some(CONTEXT)),
+        KeyBinding::new("escape", CancelEdit, Some(CONTEXT)),
+    ]);
 }
 
 /// The last deleted transaction, kept until the Undo bar goes away.
@@ -614,6 +620,8 @@ impl TransactionsView {
             None => (t.amount.to_plain(), "0.00".to_string()),
         };
         self.editing = Some(id);
+        // Keep focus inside the page so Esc reaches `cancel_edit`.
+        self.amount.update(cx, |i, cx| i.focus(window, cx));
         self.editing_series = t
             .recurring_id
             .filter(|id| self.state.read(cx).recurring(*id).is_some());
@@ -652,7 +660,28 @@ impl TransactionsView {
             self.state.update(cx, |s, cx| s.set_month(month, cx));
         }
         self.start_edit(id, window, cx);
-        self.amount.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Start a new entry with the cursor in the Amount field, dropping any
+    /// edit in progress.
+    pub fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.reset_form(window, cx);
+        } else {
+            self.amount.update(cx, |i, cx| i.focus(window, cx));
+        }
+    }
+
+    /// Put the cursor in the search box.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Esc: cancel the edit in progress. Does nothing when adding.
+    fn cancel_edit(&mut self, _: &CancelEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.reset_form(window, cx);
+        }
     }
 
     /// Delete a transaction and offer to undo it, replacing any earlier undo.
@@ -730,13 +759,14 @@ impl TransactionsView {
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.editing.is_some();
         let income = self.income_selected(cx);
-        v_flex()
-            .gap_2()
+        card(cx)
+            .flex_none()
+            .gap_3()
             .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(div().font_weight(FontWeight::MEDIUM).child(if editing {
+            .when(editing, |this| {
+                this.border_color(cx.theme().primary.opacity(0.6))
+            })
+            .child(card_title(if editing {
                 "Edit transaction"
             } else {
                 "Add transaction"
@@ -744,7 +774,14 @@ impl TransactionsView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(field("Amount", text_input(&self.amount), cx).w(px(120.)))
+                    .child(
+                        field(
+                            "Amount",
+                            hint("amount", "New transaction (⌘N)", text_input(&self.amount)),
+                            cx,
+                        )
+                        .w(px(120.)),
+                    )
                     .child(
                         field(
                             "Category",
@@ -789,9 +826,15 @@ impl TransactionsView {
                     .items_end()
                     .child(field("Note", text_input(&self.note), cx).flex_1())
                     .when(editing, |this| {
-                        this.child(Button::new("cancel").ghost().label("Cancel").on_click(
-                            cx.listener(|this, _, window, cx| this.reset_form(window, cx)),
-                        ))
+                        this.child(
+                            Button::new("cancel")
+                                .ghost()
+                                .label("Cancel")
+                                .tooltip("Cancel (Esc)")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.reset_form(window, cx)),
+                                ),
+                        )
                     })
                     .child(
                         Button::new("submit")
@@ -963,6 +1006,7 @@ impl TransactionsView {
                         div()
                             .w(px(110.))
                             .text_right()
+                            .font_features(tabular_figures())
                             .text_color(theme.muted_foreground)
                             .child(estimate),
                     )
@@ -1014,7 +1058,8 @@ impl TransactionsView {
         let header = h_flex()
             .gap_2()
             .items_center()
-            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_color(theme.primary).child("↻"))
+            .child(card_title(title).flex_1())
             .when(state.skipped > 0, |this| {
                 this.child(
                     Button::new("unskip")
@@ -1062,19 +1107,7 @@ impl TransactionsView {
         } else {
             Vec::new()
         };
-        Some(
-            v_flex()
-                .flex_none()
-                .gap_1()
-                .px_4()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.secondary)
-                .child(header)
-                .children(rows),
-        )
+        Some(callout(theme.primary, cx).child(header).children(rows))
     }
 
     fn render_due_row(
@@ -1116,6 +1149,7 @@ impl TransactionsView {
                     .w(px(110.))
                     .text_right()
                     .font_weight(FontWeight::MEDIUM)
+                    .font_features(tabular_figures())
                     .when(due.estimated, |this| {
                         this.text_color(theme.muted_foreground)
                     })
@@ -1155,7 +1189,7 @@ impl TransactionsView {
         h_flex()
             .gap_3()
             .items_center()
-            .child(text_input(&self.search).flex_1())
+            .child(hint("search", "Search (⌘F)", text_input(&self.search)).flex_1())
             // Select fills its parent, so size a wrapper rather than the Select.
             .child(
                 div().w(px(200.)).child(
@@ -1227,37 +1261,187 @@ impl TransactionsView {
             .px_3()
             .py_2()
             .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
             .child(
-                self.render_header_cell(SortColumn::Date, "Date", cx)
+                self.render_header_cell(SortColumn::Date, "DATE", cx)
                     .w(px(100.)),
             )
             .child(
-                self.render_header_cell(SortColumn::Category, "Category", cx)
+                self.render_header_cell(SortColumn::Category, "CATEGORY", cx)
                     .w(px(160.)),
             )
             .child(
-                self.render_header_cell(SortColumn::PaymentMethod, "Payment method", cx)
+                self.render_header_cell(SortColumn::PaymentMethod, "PAYMENT METHOD", cx)
                     .w(px(140.)),
             )
             .child(
-                self.render_header_cell(SortColumn::Note, "Note", cx)
+                self.render_header_cell(SortColumn::Note, "NOTE", cx)
                     .flex_1(),
             )
             .child(
-                self.render_header_cell(SortColumn::Amount, "Amount", cx)
+                self.render_header_cell(SortColumn::Amount, "AMOUNT", cx)
                     .w(px(110.)),
             )
             .child(div().w(ACTIONS_WIDTH))
     }
 
+    /// One transaction. `show_date` is false under a day heading.
+    fn render_row(
+        &self,
+        state: &AppState,
+        t: &Transaction,
+        show_date: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let id = t.id;
+        let category = t.category_id.and_then(|id| state.category(id));
+        let is_income = state.kind_of(t) == Some(CategoryKind::Income);
+        let selected = self.editing == Some(id);
+        h_flex()
+            .id(SharedString::from(format!("row-{id}")))
+            .gap_4()
+            .px_3()
+            .py_2()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.border.opacity(0.6))
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.list_hover))
+            .when(selected, |this| this.bg(theme.list_active))
+            .on_click(cx.listener(move |this, _, window, cx| this.start_edit(id, window, cx)))
+            .child(
+                div()
+                    .w(px(100.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .when(show_date, |this| {
+                        this.child(t.date.format("%b %-d, %Y").to_string())
+                    }),
+            )
+            .child(match category {
+                Some(c) => truncated_text("category", c.name.clone()).w(px(160.)),
+                None => truncated_text("category", UNASSIGNED)
+                    .w(px(160.))
+                    .italic()
+                    .text_color(theme.muted_foreground),
+            })
+            .child(
+                match t.payment_method_id.and_then(|id| state.payment_method(id)) {
+                    Some(p) => truncated_text("payment-method", p.name.clone()),
+                    None if t.previous_payment_method.is_some() => {
+                        truncated_text("payment-method", UNASSIGNED).italic()
+                    }
+                    None => truncated_text("payment-method", ""),
+                }
+                .w(px(140.))
+                .text_sm()
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .when(t.recurring_id.is_some(), |this| {
+                        this.child(
+                            div()
+                                .id("recurring")
+                                .flex_none()
+                                .text_color(theme.primary)
+                                .child("↻")
+                                .tooltip(|window, cx| Tooltip::new("Recurring").build(window, cx)),
+                        )
+                    })
+                    .child(truncated_text("note", t.note.clone())),
+            )
+            .child(
+                div()
+                    .w(px(110.))
+                    .text_right()
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_features(tabular_figures())
+                    .text_color(if t.amount_pending {
+                        theme.muted_foreground
+                    } else {
+                        amount_color(is_income, cx)
+                    })
+                    .child(format!(
+                        "{}{}",
+                        if t.amount_pending { "≈ " } else { "" },
+                        signed_amount(t.amount, is_income)
+                    )),
+            )
+            .child(
+                h_flex().w(ACTIONS_WIDTH).justify_end().gap_1().child(
+                    Button::new(SharedString::from(format!("delete-{id}")))
+                        .ghost()
+                        .compact()
+                        .label("Delete")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Don't also open the row for editing.
+                            cx.stop_propagation();
+                            this.delete(id, window, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// "Today · Fri, Nov 14" above a day's transactions, with the day's net.
+    fn render_day_heading(
+        &self,
+        state: &AppState,
+        day: &[&Transaction],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let date = day[0].date;
+        let today = Local::now().date_naive();
+        let mut label = if date.year() == today.year() {
+            date.format("%a, %b %-d").to_string()
+        } else {
+            date.format("%a, %b %-d, %Y").to_string()
+        };
+        if date == today {
+            label = format!("Today · {label}");
+        } else if Some(date) == today.checked_sub_days(Days::new(1)) {
+            label = format!("Yesterday · {label}");
+        }
+        let net: i64 = day
+            .iter()
+            .map(|t| {
+                if state.kind_of(t) == Some(CategoryKind::Income) {
+                    t.amount.0
+                } else {
+                    -t.amount.0
+                }
+            })
+            .sum();
+        h_flex()
+            .px_3()
+            .pt_3()
+            .pb_1()
+            .border_t_1()
+            .border_color(theme.border.opacity(0.6))
+            .bg(theme.list_head)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().child(label.to_uppercase()))
+            .child(
+                div()
+                    .pr(ACTIONS_WIDTH + px(16.))
+                    .font_features(tabular_figures())
+                    .child(signed_amount(Money(net.abs()), net >= 0)),
+            )
+            .into_any_element()
+    }
+
     fn render_list(&self, filter: &Filter, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
-        let theme = cx.theme();
         let mut transactions: Vec<&Transaction> = state
             .transactions
             .iter()
@@ -1265,105 +1449,22 @@ impl TransactionsView {
             .collect();
         // Stable, so ties keep the loaded newest-first order.
         transactions.sort_by(|a, b| self.sort.compare(state, a, b));
-        let rows: Vec<AnyElement> = transactions
-            .into_iter()
-            .map(|t| {
-                let id = t.id;
-                let category = t.category_id.and_then(|id| state.category(id));
-                let is_income = state.kind_of(t) == Some(CategoryKind::Income);
-                let selected = self.editing == Some(id);
-                h_flex()
-                    .id(SharedString::from(format!("row-{id}")))
-                    .gap_4()
-                    .px_3()
-                    .py_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme.list_hover))
-                    .when(selected, |this| this.bg(theme.list_active))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.start_edit(id, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .text_color(theme.muted_foreground)
-                            .child(t.date.format("%b %-d, %Y").to_string()),
-                    )
-                    .child(match category {
-                        Some(c) => truncated_text("category", c.name.clone()).w(px(160.)),
-                        None => truncated_text("category", UNASSIGNED)
-                            .w(px(160.))
-                            .italic()
-                            .text_color(theme.muted_foreground),
-                    })
-                    .child(
-                        match t.payment_method_id.and_then(|id| state.payment_method(id)) {
-                            Some(p) => truncated_text("payment-method", p.name.clone()),
-                            None if t.previous_payment_method.is_some() => {
-                                truncated_text("payment-method", UNASSIGNED).italic()
-                            }
-                            None => truncated_text("payment-method", ""),
-                        }
-                        .w(px(140.))
-                        .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .when(t.recurring_id.is_some(), |this| {
-                                this.child(
-                                    div()
-                                        .id("recurring")
-                                        .flex_none()
-                                        .text_color(theme.muted_foreground)
-                                        .child("↻")
-                                        .tooltip(|window, cx| {
-                                            Tooltip::new("Recurring").build(window, cx)
-                                        }),
-                                )
-                            })
-                            .child(truncated_text("note", t.note.clone())),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .text_right()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if t.amount_pending {
-                                theme.muted_foreground
-                            } else if is_income {
-                                theme.success
-                            } else {
-                                theme.foreground
-                            })
-                            .child(format!(
-                                "{}{}{}",
-                                if t.amount_pending { "≈ " } else { "" },
-                                if is_income { "+" } else { "-" },
-                                t.amount
-                            )),
-                    )
-                    .child(
-                        h_flex().w(ACTIONS_WIDTH).justify_end().gap_1().child(
-                            Button::new(SharedString::from(format!("delete-{id}")))
-                                .ghost()
-                                .compact()
-                                .label("Delete")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    // Don't also open the row for editing.
-                                    cx.stop_propagation();
-                                    this.delete(id, window, cx);
-                                })),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+        let totals = ListTotals::of(transactions.iter().copied(), |t| state.kind_of(t));
+        // Sorted by date, the list reads as days under headings.
+        let rows: Vec<AnyElement> = if self.sort.column == SortColumn::Date {
+            transactions
+                .chunk_by(|a, b| a.date == b.date)
+                .flat_map(|day| {
+                    std::iter::once(self.render_day_heading(state, day, cx))
+                        .chain(day.iter().map(|t| self.render_row(state, t, false, cx)))
+                })
+                .collect()
+        } else {
+            transactions
+                .iter()
+                .map(|t| self.render_row(state, t, true, cx))
+                .collect()
+        };
 
         let empty_message = if filter.is_active() {
             "No transactions match."
@@ -1388,15 +1489,21 @@ impl TransactionsView {
                         .child(empty_message),
                 )
             })
-            .when(!empty, |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Click a transaction to edit it."),
-                )
-            })
+            .child(
+                h_flex()
+                    .p_3()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(totals.count_label())
+                    .when(!empty, |this| {
+                        this.child(format!("Income {}", totals.income))
+                            .child(format!("Expenses {}", totals.expenses))
+                            .child("Click a transaction to edit it.")
+                    }),
+            )
     }
 }
 
@@ -1419,10 +1526,11 @@ impl TransactionsView {
             .px_4()
             .py_2()
             .items_center()
-            .rounded_lg()
+            .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().secondary)
+            .bg(cx.theme().popover)
+            .shadow_md()
             .child(truncated_text("undo-description", description).flex_1())
             .child(
                 Button::new("undo-delete")
@@ -1451,19 +1559,23 @@ impl Render for TransactionsView {
         let filter = self.filter(cx);
         v_flex()
             .size_full()
-            .p_6()
+            .px_6()
+            .pt_1()
+            .pb_6()
             .gap_4()
             .track_focus(&self.focus_handle)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::undo_delete))
+            .on_action(cx.listener(Self::cancel_edit))
             .children(self.render_pending(cx))
             .children(self.render_due(cx))
             .child(self.render_form(cx))
             .child(self.render_filters(&filter, cx))
             .child(
-                v_flex()
+                card(cx)
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(self.render_header(cx))
                     .child(self.render_list(&filter, cx)),
             )

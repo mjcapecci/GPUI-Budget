@@ -1,0 +1,36 @@
+name: CI
+
+# Checks every ready pull request and every push to dev. Branch rules on dev
+# and main require the "check" job to pass before a pull request can merge.
+# Draft pull requests skip the job; marking one ready runs it. The push to dev
+# stays: it warms the Rust cache that pull request runs restore from.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # A skipped job reports success, but a draft can't merge, so this never
+    # lets anything through.
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    # Job-level, so a skipped draft run never cancels a real one. A push made
+    # just before "gh pr ready" can arrive after it, still marked as a draft.
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked

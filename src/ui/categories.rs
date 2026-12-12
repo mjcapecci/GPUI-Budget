@@ -5,11 +5,11 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::text_input;
-use crate::model::{CategoryKind, UNASSIGNED, validate_category_name};
+use super::{card, card_title, text_input};
+use crate::model::{CategoryKind, UNASSIGNED, validate_category_name, validate_category_rename};
 use crate::state::AppState;
 
-/// Add and delete categories, listed in separate Expense and Income sections
+/// Add, rename and delete categories, listed in separate Expense and Income sections
 /// that each have their own add box.
 ///
 /// Deleting asks for confirmation first. Transactions in the deleted category
@@ -25,6 +25,10 @@ pub struct CategoriesView {
     notice: Option<(CategoryKind, SharedString)>,
     /// The category whose Delete button was clicked and awaits confirmation.
     confirming: Option<i64>,
+    /// The category being renamed, and the box holding its new name.
+    renaming: Option<i64>,
+    rename_name: Entity<InputState>,
+    rename_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,7 +47,19 @@ impl CategoriesView {
         let income_name = cx.new(|cx| {
             InputState::new(window, cx).placeholder("New income category, like \"Salary\"")
         });
-        let mut subscriptions = vec![cx.observe(&state, |_, _, cx| cx.notify())];
+        let rename_name = cx.new(|cx| InputState::new(window, cx));
+        let mut subscriptions = vec![
+            cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &rename_name,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.submit_rename(cx);
+                    }
+                },
+            ),
+        ];
         for (input, kind) in [
             (&expense_name, CategoryKind::Expense),
             (&income_name, CategoryKind::Income),
@@ -65,6 +81,9 @@ impl CategoriesView {
             form_error: None,
             notice: None,
             confirming: None,
+            renaming: None,
+            rename_name,
+            rename_error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -105,6 +124,37 @@ impl CategoriesView {
         cx.notify();
     }
 
+    fn start_rename(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.state.read(cx).category(id).map(|c| c.name.clone()) else {
+            return;
+        };
+        self.renaming = Some(id);
+        self.confirming = None;
+        self.rename_error = None;
+        self.rename_name.update(cx, |i, cx| {
+            i.set_value(name, window, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming else {
+            return;
+        };
+        let text = self.rename_name.read(cx).value();
+        match validate_category_rename(&text, id, &self.state.read(cx).categories) {
+            Ok(name) => {
+                self.state
+                    .update(cx, |s, cx| s.rename_category(id, name, cx));
+                self.renaming = None;
+                self.rename_error = None;
+            }
+            Err(message) => self.rename_error = Some(message.into()),
+        }
+        cx.notify();
+    }
+
     /// The add box at the top of a section.
     fn render_add(&self, kind: CategoryKind, cx: &mut Context<Self>) -> impl IntoElement {
         let message = |m: &Option<(CategoryKind, SharedString)>| {
@@ -118,7 +168,6 @@ impl CategoriesView {
         };
         v_flex()
             .gap_1()
-            .pb_2()
             .child(
                 h_flex()
                     .gap_2()
@@ -152,7 +201,28 @@ impl CategoriesView {
                     .copied()
                     .unwrap_or(0);
                 let confirming = self.confirming == Some(id);
-                let actions = if confirming {
+                let renaming = self.renaming == Some(id);
+                let actions = if renaming {
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new(SharedString::from(format!("save-rename-{id}")))
+                                .primary()
+                                .compact()
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, _, cx| this.submit_rename(cx))),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("cancel-rename-{id}")))
+                                .ghost()
+                                .compact()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.renaming = None;
+                                    cx.notify();
+                                })),
+                        )
+                } else if confirming {
                     let prompt = if count == 0 {
                         format!("Delete \"{}\"?", category.name)
                     } else {
@@ -187,37 +257,61 @@ impl CategoriesView {
                                 })),
                         )
                 } else {
-                    h_flex().child(
-                        Button::new(SharedString::from(format!("delete-category-{id}")))
-                            .ghost()
-                            .compact()
-                            .label("Delete")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirming = Some(id);
-                                cx.notify();
-                            })),
-                    )
+                    h_flex()
+                        .child(
+                            Button::new(SharedString::from(format!("rename-category-{id}")))
+                                .ghost()
+                                .compact()
+                                .label("Rename")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_rename(id, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("delete-category-{id}")))
+                                .ghost()
+                                .compact()
+                                .label("Delete")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirming = Some(id);
+                                    this.renaming = None;
+                                    cx.notify();
+                                })),
+                        )
+                };
+                let name = if renaming {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(text_input(&self.rename_name))
+                        .when_some(self.rename_error.clone(), |this, error| {
+                            this.child(div().text_sm().text_color(theme.danger).child(error))
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(category.name.clone())
+                        .into_any_element()
                 };
 
                 h_flex()
                     .gap_4()
-                    .px_3()
+                    .px_4()
                     .py_2()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
                     .when(confirming, |this| this.bg(theme.list_active))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(category.name.clone()),
-                    )
+                    .child(name)
                     .child(
                         div()
                             .w(px(120.))
                             .text_right()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(transactions_label(count)),
                     )
@@ -231,25 +325,22 @@ impl CategoriesView {
             CategoryKind::Income => ("Income categories", "No income categories yet."),
         };
         let none = rows.is_empty();
-        v_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(add)
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .children(rows)
-                    .when(none, |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(empty),
-                        )
-                    }),
-            )
+        card(cx)
+            .flex_none()
+            .overflow_hidden()
+            .child(v_flex().gap_3().p_4().child(card_title(title)).child(add))
+            .child(v_flex().children(rows).when(none, |this| {
+                this.child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(empty),
+                )
+            }))
     }
 }
 
@@ -266,7 +357,7 @@ impl Render for CategoriesView {
             .id("categories")
             .size_full()
             .p_6()
-            .gap_8()
+            .gap_4()
             .overflow_y_scrollbar()
             .child(self.render_section(CategoryKind::Expense, cx))
             .child(self.render_section(CategoryKind::Income, cx))

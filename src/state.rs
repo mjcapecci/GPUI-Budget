@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::NaiveDate;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -8,8 +9,9 @@ use gpui_kit::*;
 use crate::db::Db;
 use crate::import::{API_KEY_ENV, API_KEY_SETTING};
 use crate::model::{
-    Category, CategoryKind, CategoryStatus, DueTransaction, Frequency, Money, Month, MonthSummary,
-    PaymentMethod, PaymentMethodSpending, Recurring, RecurringInput, Transaction, TransactionInput,
+    Category, CategoryKind, CategoryStatus, Change, DueTransaction, Frequency, Money, Month,
+    MonthSummary, PaymentMethod, PaymentMethodSpending, Recurring, RecurringInput, TREND_MONTHS,
+    Transaction, TransactionInput,
 };
 
 const THEME_KEY: &str = "theme";
@@ -44,6 +46,8 @@ pub struct AppState {
     pub statuses: Vec<CategoryStatus>,
     pub summary: MonthSummary,
     pub payment_method_spending: PaymentMethodSpending,
+    /// The last `TREND_MONTHS` months ending at the selected month, oldest first.
+    pub trend: Vec<(Month, MonthSummary)>,
     pub recurring: Vec<Recurring>,
     /// Recurring payments in the selected month not yet added or skipped.
     pub due: Vec<DueTransaction>,
@@ -70,6 +74,7 @@ impl AppState {
             statuses: Vec::new(),
             summary: MonthSummary::default(),
             payment_method_spending: PaymentMethodSpending::default(),
+            trend: Vec::new(),
             recurring: Vec::new(),
             due: Vec::new(),
             skipped: 0,
@@ -79,6 +84,21 @@ impl AppState {
         let result = state.reload();
         state.record(result);
         state
+    }
+
+    /// How the selected month compares with the one before it, as
+    /// (income, expenses, net). Each is `None` when the previous month has
+    /// no transactions.
+    pub fn changes(&self) -> (Option<Change>, Option<Change>, Option<Change>) {
+        let [.., (_, prev), (_, cur)] = self.trend.as_slice() else {
+            return (None, None, None);
+        };
+        let has = !prev.is_empty();
+        (
+            Change::between(cur.income, prev.income, has),
+            Change::between(cur.expenses, prev.expenses, has),
+            Change::between(cur.net(), prev.net(), has),
+        )
     }
 
     pub fn category(&self, id: i64) -> Option<&Category> {
@@ -98,6 +118,10 @@ impl AppState {
         self.apply(cx, |db| db.add_category(&name, kind).map(|_| ()));
     }
 
+    pub fn rename_category(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        self.apply(cx, |db| db.rename_category(id, &name));
+    }
+
     pub fn delete_category(&mut self, id: i64, cx: &mut Context<Self>) {
         self.apply(cx, |db| db.delete_category(id).map(|_| ()));
     }
@@ -108,6 +132,10 @@ impl AppState {
 
     pub fn add_payment_method(&mut self, name: String, cx: &mut Context<Self>) {
         self.apply(cx, |db| db.add_payment_method(&name).map(|_| ()));
+    }
+
+    pub fn rename_payment_method(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        self.apply(cx, |db| db.rename_payment_method(id, &name));
     }
 
     pub fn delete_payment_method(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -308,6 +336,54 @@ impl AppState {
         cx.notify();
     }
 
+    /// The database file, if it isn't in memory.
+    pub fn db_path(&self) -> Option<PathBuf> {
+        self.db.path().map(Path::to_path_buf)
+    }
+
+    /// Write transactions to a CSV file: the given month's, or every
+    /// month's for `None`. Returns how many were exported.
+    pub fn export_csv(&mut self, month: Option<Month>, dest: &Path) -> Result<usize> {
+        let result = (|| {
+            let transactions = match month {
+                Some(m) => self.db.transactions_in(m)?,
+                None => self.db.all_transactions()?,
+            };
+            let csv = crate::export::transactions_csv(
+                &transactions,
+                &self.categories,
+                &self.payment_methods,
+            );
+            std::fs::write(dest, csv).with_context(|| format!("writing {}", dest.display()))?;
+            Ok(transactions.len())
+        })();
+        self.report(result)
+    }
+
+    /// Save a copy of the database to `dest`.
+    pub fn backup_to(&mut self, dest: &Path) -> Result<()> {
+        let result = self.db.backup_to(dest);
+        self.report(result)
+    }
+
+    /// Replace all data with the backup at `src`, then reload.
+    pub fn restore_from(&mut self, src: &Path, cx: &mut Context<Self>) -> Result<()> {
+        // Reload even after a failure, so the UI matches the open database.
+        let restored = self.db.restore_from(src);
+        let reloaded = self.reload();
+        let result = restored.and(reloaded);
+        let result = self.report(result);
+        cx.notify();
+        result
+    }
+
+    /// Record a failure for the UI and pass the result on to the caller.
+    /// A success clears the previous error.
+    fn report<T>(&mut self, result: Result<T>) -> Result<T> {
+        self.error = result.as_ref().err().map(|e| format!("{e:#}"));
+        result
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>, op: impl FnOnce(&Db) -> Result<()>) {
         let result = op(&self.db).and_then(|()| self.reload());
         self.record(result);
@@ -327,6 +403,7 @@ impl AppState {
         self.statuses = self.db.category_statuses(self.month)?;
         self.summary = self.db.month_summary(self.month)?;
         self.payment_method_spending = self.db.payment_method_spending(self.month)?;
+        self.trend = self.db.month_summaries(self.month, TREND_MONTHS)?;
         self.recurring = self.db.recurring()?;
         self.due = self.db.due_transactions(self.month)?;
         self.skipped = self.db.skipped_count(self.month)?;

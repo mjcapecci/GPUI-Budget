@@ -122,6 +122,29 @@ pub fn validate_payment_method_name(
     )
 }
 
+/// Check a new name for an existing category. Like
+/// [`validate_category_name`], but the category itself doesn't count as a
+/// duplicate, so a change of case is allowed.
+pub fn validate_category_rename(
+    name: &str,
+    id: i64,
+    existing: &[Category],
+) -> Result<String, String> {
+    let others = existing.iter().filter(|c| c.id != id);
+    validate_name(name, others.map(|c| c.name.as_str()), "category")
+}
+
+/// Check a new name for an existing payment method, like
+/// [`validate_category_rename`].
+pub fn validate_payment_method_rename(
+    name: &str,
+    id: i64,
+    existing: &[PaymentMethod],
+) -> Result<String, String> {
+    let others = existing.iter().filter(|p| p.id != id);
+    validate_name(name, others.map(|p| p.name.as_str()), "payment method")
+}
+
 fn validate_name<'a>(
     name: &str,
     mut existing: impl Iterator<Item = &'a str>,
@@ -520,9 +543,153 @@ impl MonthSummary {
     }
 }
 
+/// How many months the Summary trend chart shows, ending at the selected month.
+pub const TREND_MONTHS: i32 = 12;
+
+impl MonthSummary {
+    /// Whether anything was recorded in the month.
+    pub fn is_empty(&self) -> bool {
+        self.income.0 == 0 && self.expenses.0 == 0
+    }
+}
+
+/// How a figure moved since the previous month.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Change {
+    /// `current - previous`.
+    pub delta: Money,
+    /// The change relative to the size of the previous figure, rounded to a
+    /// whole percent. `None` when the previous figure was zero.
+    pub percent: Option<i64>,
+}
+
+impl Change {
+    /// Compare with the previous month's figure. `None` when there is nothing
+    /// to compare with: the previous month has no transactions at all.
+    pub fn between(current: Money, previous: Money, previous_has_data: bool) -> Option<Change> {
+        if !previous_has_data {
+            return None;
+        }
+        let delta = current.0 - previous.0;
+        let percent = (previous.0 != 0)
+            .then(|| (delta as f64 / previous.0.abs() as f64 * 100.0).round() as i64);
+        Some(Change {
+            delta: Money(delta),
+            percent,
+        })
+    }
+
+    /// Like "+$120.00 (+5%) vs. last month". The percentage is left out when
+    /// the previous figure was zero.
+    pub fn label(&self) -> String {
+        if self.delta.0 == 0 {
+            return "No change vs. last month".to_string();
+        }
+        let sign = if self.delta.0 > 0 { "+" } else { "−" };
+        let amount = Money(self.delta.0.abs());
+        match self.percent {
+            Some(p) => format!("{sign}{amount} ({sign}{}%) vs. last month", p.abs()),
+            None => format!("{sign}{amount} vs. last month"),
+        }
+    }
+}
+
+/// Count and income and expense totals of a list of transactions, such as
+/// the ones shown under the current search and filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListTotals {
+    pub count: usize,
+    pub income: Money,
+    pub expenses: Money,
+}
+
+impl ListTotals {
+    /// Totals the transactions. `kind_of` says whether each counts as income
+    /// or expense; like `MonthSummary`, pending amounts count at their
+    /// estimate, and a transaction of unknown kind is counted but not summed.
+    pub fn of<'a>(
+        transactions: impl IntoIterator<Item = &'a Transaction>,
+        kind_of: impl Fn(&Transaction) -> Option<CategoryKind>,
+    ) -> ListTotals {
+        let mut totals = ListTotals::default();
+        for t in transactions {
+            totals.count += 1;
+            match kind_of(t) {
+                Some(CategoryKind::Income) => totals.income.0 += t.amount.0,
+                Some(CategoryKind::Expense) => totals.expenses.0 += t.amount.0,
+                None => {}
+            }
+        }
+        totals
+    }
+
+    /// "3 transactions", or "1 transaction".
+    pub fn count_label(&self) -> String {
+        match self.count {
+            1 => "1 transaction".to_string(),
+            n => format!("{n} transactions"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn totals_tx(amount: i64, category_id: Option<i64>, pending: bool) -> Transaction {
+        Transaction {
+            id: 0,
+            date: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            amount: Money(amount),
+            category_id,
+            note: String::new(),
+            previous_category: category_id.is_none().then(|| PreviousCategory {
+                name: "Old".into(),
+                kind: CategoryKind::Expense,
+            }),
+            payment_method_id: None,
+            previous_payment_method: None,
+            recurring_id: None,
+            occurrence: None,
+            amount_pending: pending,
+        }
+    }
+
+    /// Category 1 is income; anything else is an expense.
+    fn totals_kind(t: &Transaction) -> Option<CategoryKind> {
+        match t.category_id {
+            Some(1) => Some(CategoryKind::Income),
+            _ => Some(CategoryKind::Expense),
+        }
+    }
+
+    #[test]
+    fn list_totals_empty() {
+        let totals = ListTotals::of(&[], totals_kind);
+        assert_eq!(totals, ListTotals::default());
+        assert_eq!(totals.count_label(), "0 transactions");
+    }
+
+    #[test]
+    fn list_totals_mixed_pending_and_filtered() {
+        let all = vec![
+            totals_tx(200000, Some(1), false),
+            totals_tx(5000, Some(2), false),
+            totals_tx(7000, Some(3), true),
+            totals_tx(1500, None, false),
+        ];
+        let totals = ListTotals::of(&all, totals_kind);
+        assert_eq!(totals.count, 4);
+        assert_eq!(totals.income, Money(200000));
+        // Pending at its estimate, unassigned by its previous kind.
+        assert_eq!(totals.expenses, Money(13500));
+
+        let shown: Vec<&Transaction> = all.iter().filter(|t| t.category_id == Some(2)).collect();
+        let totals = ListTotals::of(shown, totals_kind);
+        assert_eq!(totals.count_label(), "1 transaction");
+        assert_eq!(totals.income, Money(0));
+        assert_eq!(totals.expenses, Money(5000));
+    }
 
     #[test]
     fn parse_money() {
@@ -713,6 +880,47 @@ mod tests {
     }
 
     #[test]
+    fn rename_validation_ignores_the_item_itself() {
+        let categories = [
+            Category {
+                id: 1,
+                name: "Food".into(),
+                kind: CategoryKind::Expense,
+            },
+            Category {
+                id: 2,
+                name: "Pets".into(),
+                kind: CategoryKind::Expense,
+            },
+        ];
+        assert_eq!(
+            validate_category_rename("food", 1, &categories),
+            Ok("food".into())
+        );
+        assert_eq!(
+            validate_category_rename(" Food ", 1, &categories),
+            Ok("Food".into())
+        );
+        assert!(validate_category_rename("pets", 1, &categories).is_err());
+        assert!(validate_category_rename("Unassigned", 1, &categories).is_err());
+        assert!(validate_category_rename("  ", 1, &categories).is_err());
+
+        let methods = [
+            PaymentMethod {
+                id: 1,
+                name: "Visa".into(),
+            },
+            PaymentMethod {
+                id: 2,
+                name: "Amex".into(),
+            },
+        ];
+        assert!(validate_payment_method_rename("VISA", 1, &methods).is_ok());
+        assert!(validate_payment_method_rename("amex", 1, &methods).is_err());
+        assert!(validate_payment_method_rename("unassigned", 1, &methods).is_err());
+    }
+
+    #[test]
     fn payment_method_name_validation() {
         let existing = [PaymentMethod {
             id: 1,
@@ -728,5 +936,52 @@ mod tests {
             Err("A payment method named \"Chase Visa\" already exists.".into())
         );
         assert!(validate_payment_method_name("Unassigned", &existing).is_err());
+    }
+
+    #[test]
+    fn change_vs_previous_month() {
+        let up = Change::between(Money(12000), Money(10000), true).unwrap();
+        assert_eq!(up.percent, Some(20));
+        assert_eq!(up.label(), "+$20.00 (+20%) vs. last month");
+        let down = Change::between(Money(7500), Money(10000), true).unwrap();
+        assert_eq!(down.label(), "−$25.00 (−25%) vs. last month");
+        let same = Change::between(Money(100), Money(100), true).unwrap();
+        assert_eq!(same.label(), "No change vs. last month");
+    }
+
+    #[test]
+    fn change_handles_zero_and_negative_previous() {
+        // Previous month had data but this figure was zero: no percentage.
+        let c = Change::between(Money(5000), Money(0), true).unwrap();
+        assert_eq!(c.percent, None);
+        assert_eq!(c.label(), "+$50.00 vs. last month");
+        // Net went from -$100 to +$50: an improvement of 150% of |-100|.
+        let c = Change::between(Money(5000), Money(-10000), true).unwrap();
+        assert_eq!(c.delta, Money(15000));
+        assert_eq!(c.percent, Some(150));
+        // No data last month: nothing to compare with.
+        assert_eq!(Change::between(Money(5000), Money(0), false), None);
+    }
+
+    #[test]
+    fn january_previous_month_wraps() {
+        let jan = Month {
+            year: 2026,
+            month: 1,
+        };
+        assert_eq!(
+            jan.plus(-(TREND_MONTHS - 1)),
+            Month {
+                year: 2025,
+                month: 2
+            }
+        );
+        assert_eq!(
+            jan.prev(),
+            Month {
+                year: 2025,
+                month: 12
+            }
+        );
     }
 }

@@ -7,8 +7,8 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::ShowCategory;
-use crate::model::{Money, UNASSIGNED};
+use super::{ShowCategory, card, card_title, signed_amount, tabular_figures};
+use crate::model::{Change, Money, Month, UNASSIGNED};
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -35,17 +35,47 @@ impl SummaryView {
 
 impl EventEmitter<ShowCategory> for SummaryView {}
 
-fn stat_card(label: &'static str, value: Money, color: Hsla, cx: &App) -> impl IntoElement {
-    v_flex()
+/// One month of the trend chart.
+#[derive(Clone)]
+struct TrendBar {
+    month: Month,
+    dollars: f64,
+    selected: bool,
+}
+
+/// The change since last month under a stat card's figure. `up_is_good` is
+/// false for expenses, where an increase is shown in the danger color.
+fn change_line(change: Option<Change>, up_is_good: bool, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (text, color) = match change {
+        None => ("No data last month".to_string(), theme.muted_foreground),
+        Some(c) => {
+            let color = match c.delta.0 {
+                0 => theme.muted_foreground,
+                d if (d > 0) == up_is_good => theme.success,
+                _ => theme.danger,
+            };
+            (c.label(), color)
+        }
+    };
+    div().text_xs().text_color(color).child(text)
+}
+
+fn stat_card(
+    label: &'static str,
+    value: String,
+    color: Hsla,
+    change: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    card(cx)
         .flex_1()
         .gap_1()
         .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
-                .text_sm()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )
@@ -53,19 +83,21 @@ fn stat_card(label: &'static str, value: Money, color: Hsla, cx: &App) -> impl I
             div()
                 .text_2xl()
                 .font_weight(FontWeight::SEMIBOLD)
+                .font_features(tabular_figures())
                 .text_color(color)
-                .child(value.to_string()),
+                .child(value),
         )
+        .child(change)
 }
 
 /// One line of the payment method table. `muted` marks the catch-all rows.
 fn payment_row(name: SharedString, spent: Money, muted: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
-        .px_3()
+        .px_4()
         .py_2()
-        .border_b_1()
-        .border_color(theme.border)
+        .border_t_1()
+        .border_color(theme.border.opacity(0.6))
         .child(
             div()
                 .flex_1()
@@ -79,6 +111,7 @@ fn payment_row(name: SharedString, spent: Money, muted: bool, cx: &App) -> impl 
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
+                .font_features(tabular_figures())
                 .when(spent.0 == 0, |this| this.text_color(theme.muted_foreground))
                 .child(spent.to_string()),
         )
@@ -90,6 +123,18 @@ impl Render for SummaryView {
         let theme = cx.theme();
         let summary = state.summary.clone();
         let net = summary.net();
+        let (income_change, expense_change, net_change) = state.changes();
+
+        let trend_bars: Vec<TrendBar> = state
+            .trend
+            .iter()
+            .map(|(month, s)| TrendBar {
+                month: *month,
+                dollars: s.expenses.0 as f64 / 100.0,
+                selected: *month == state.month,
+            })
+            .collect();
+        let trend_empty = state.trend.iter().all(|(_, s)| s.expenses.0 == 0);
 
         let spending = &state.payment_method_spending;
         let mut payment_rows: Vec<AnyElement> = spending
@@ -176,64 +221,122 @@ impl Render for SummaryView {
         v_flex()
             .id("summary")
             .size_full()
-            .p_6()
-            .gap_6()
+            .px_6()
+            .pt_1()
+            .pb_6()
+            .gap_4()
             .overflow_y_scrollbar()
             .child(
                 h_flex()
                     .gap_4()
-                    .child(stat_card("Income", summary.income, theme.success, cx))
                     .child(stat_card(
-                        "Expenses",
-                        summary.expenses,
-                        theme.foreground,
+                        "INCOME",
+                        summary.income.to_string(),
+                        theme.success,
+                        change_line(income_change, true, cx),
                         cx,
                     ))
                     .child(stat_card(
-                        "Net",
-                        net,
+                        "EXPENSES",
+                        summary.expenses.to_string(),
+                        theme.foreground,
+                        change_line(expense_change, false, cx),
+                        cx,
+                    ))
+                    .child(stat_card(
+                        "NET",
+                        signed_amount(Money(net.0.abs()), net.0 >= 0),
                         if net.0 < 0 {
                             theme.danger
                         } else {
                             theme.success
                         },
+                        change_line(net_change, true, cx),
                         cx,
                     )),
             )
             .child(
-                v_flex()
+                card(cx)
+                    .flex_none()
                     .gap_3()
+                    .p_4()
                     .child(
                         h_flex()
                             .justify_between()
+                            .child(card_title("Spending by category"))
                             .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Spending by category"),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                                "Red bars are over budget · Click a bar to see its transactions",
-                            )),
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(legend("Within budget", normal))
+                                    .child(legend("Over budget", danger))
+                                    .child("Click a bar to see its transactions"),
+                            ),
                     )
                     .child(chart),
             )
+            .child(
+                card(cx)
+                    .flex_none()
+                    .gap_3()
+                    .p_4()
+                    .child(card_title("Spending, last 12 months"))
+                    .child(if trend_empty {
+                        div()
+                            .p_6()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child("No spending recorded in this period.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .h(px(220.))
+                            .child(
+                                BarChart::new(trend_bars)
+                                    .band(|b: &TrendBar| {
+                                        b.month.first_day().format("%b").to_string()
+                                    })
+                                    .tooltip_title(|b: &TrendBar| b.month.short_label().into())
+                                    .value(|b: &TrendBar| b.dollars)
+                                    .fill(move |b: &TrendBar, _, _, _| {
+                                        if b.selected {
+                                            normal
+                                        } else {
+                                            normal.opacity(0.45)
+                                        }
+                                    })
+                                    .tooltip_value(|_, v| {
+                                        Money((v * 100.0).round() as i64).to_string().into()
+                                    })
+                                    .corner_radii(px(4.)),
+                            )
+                            .into_any_element()
+                    }),
+            )
             .when(!payment_rows.is_empty(), |this| {
                 this.child(
-                    v_flex()
-                        .gap_3()
+                    card(cx)
+                        .flex_none()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Spending by payment method"),
+                                .px_4()
+                                .pt_4()
+                                .pb_3()
+                                .child(card_title("Spending by payment method")),
                         )
-                        .child(
-                            v_flex()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(theme.border)
-                                .children(payment_rows),
-                        ),
+                        .children(payment_rows),
                 )
             })
     }
+}
+
+/// A colored square and its label in the chart's legend.
+fn legend(label: &'static str, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(div().size_2().rounded_sm().bg(color))
+        .child(label)
 }

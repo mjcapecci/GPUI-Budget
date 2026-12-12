@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use chrono::NaiveDate;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::model::{
     Category, CategoryKind, CategoryStatus, DueTransaction, Frequency, Money, Month, MonthSummary,
@@ -136,6 +136,8 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Db {
     conn: Connection,
+    /// The database file; `None` for an in-memory database.
+    path: Option<PathBuf>,
 }
 
 impl Db {
@@ -150,17 +152,17 @@ impl Db {
         if version > 0 && version < MIGRATIONS.len() as i64 {
             backup(&conn, path, version)?;
         }
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
     }
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let db = Db { conn };
+        let db = Db { conn, path };
         db.migrate()?;
         Ok(db)
     }
@@ -181,6 +183,84 @@ impl Db {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// The database file, or `None` for an in-memory database.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Writes a consistent copy of the database to `dest`, replacing any
+    /// file already there. The copy is written beside `dest` first, so a
+    /// failure leaves an existing file at `dest` untouched.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        if self.path.as_deref().is_some_and(|p| same_file(p, dest)) {
+            bail!("choose a file other than the database itself");
+        }
+        let tmp = sibling(dest, ".tmp");
+        std::fs::remove_file(&tmp).ok();
+        self.conn
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+            .with_context(|| format!("backing up database to {}", dest.display()))
+            .inspect_err(|_| {
+                std::fs::remove_file(&tmp).ok();
+            })?;
+        std::fs::rename(&tmp, dest)
+            .with_context(|| format!("replacing {}", dest.display()))
+            .inspect_err(|_| {
+                std::fs::remove_file(&tmp).ok();
+            })?;
+        Ok(())
+    }
+
+    /// Replaces the database with the backup at `src`. The backup is checked
+    /// and migrated on a copy first, so on any failure the open database is
+    /// untouched. The current data is kept next to the database as
+    /// `<name>.before-restore`; an earlier such file is renamed with a
+    /// timestamp rather than overwritten.
+    pub fn restore_from(&mut self, src: &Path) -> Result<()> {
+        let path = self
+            .path
+            .clone()
+            .context("an in-memory database can't be restored")?;
+        if same_file(src, &path) {
+            bail!("that is the current database; choose a backup file");
+        }
+        validate_backup(src)?;
+
+        // Work on a copy, so `src` may be the `.before-restore` file.
+        let staged = sibling(&path, ".restoring");
+        std::fs::copy(src, &staged).with_context(|| format!("copying {}", src.display()))?;
+        let result = self.swap_in(&path, &staged);
+        std::fs::remove_file(&staged).ok();
+        result
+    }
+
+    fn swap_in(&mut self, path: &Path, staged: &Path) -> Result<()> {
+        // Migrate the copy and make sure it opens, then close it again.
+        let conn = Connection::open(staged)?;
+        drop(Self::init(conn, Some(staged.to_path_buf()))?);
+
+        let saved = sibling(path, ".before-restore");
+        if saved.exists() {
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let mut aside = sibling(path, &format!(".before-restore-{stamp}"));
+            let mut n = 1;
+            while aside.exists() {
+                aside = sibling(path, &format!(".before-restore-{stamp}-{n}"));
+                n += 1;
+            }
+            std::fs::rename(&saved, &aside)
+                .with_context(|| format!("keeping {}", saved.display()))?;
+        }
+        self.backup_to(&saved)?;
+
+        // The old connection stays usable until the new file is in place.
+        std::fs::rename(staged, path).with_context(|| format!("replacing {}", path.display()))?;
+        let reopened = Db::open(path)
+            .context("the backup was restored but could not be opened; please restart the app")?;
+        *self = reopened;
         Ok(())
     }
 
@@ -245,6 +325,20 @@ impl Db {
         }
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Rename a category in place. Transactions, budgets, recurring
+    /// transactions and import history refer to it by id, so they all keep it.
+    pub fn rename_category(&self, id: i64, name: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE categories SET name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .context("renaming category")?;
+        anyhow::ensure!(changed == 1, "That category no longer exists.");
+        Ok(())
     }
 
     /// Delete a category. Its transactions in every month, and its recurring
@@ -316,6 +410,20 @@ impl Db {
         }
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Rename a payment method in place. Transactions and recurring
+    /// transactions refer to it by id, so they all keep it.
+    pub fn rename_payment_method(&self, id: i64, name: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE payment_methods SET name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .context("renaming payment method")?;
+        anyhow::ensure!(changed == 1, "That payment method no longer exists.");
+        Ok(())
     }
 
     /// Delete a payment method. Its transactions in every month, and its
@@ -994,6 +1102,18 @@ impl Db {
         Ok(summary)
     }
 
+    /// Summaries of the `count` months ending at `end`, oldest first. Months
+    /// with no transactions are included with zero totals. Like
+    /// `month_summary`, amounts still pending count at their estimate.
+    pub fn month_summaries(&self, end: Month, count: i32) -> Result<Vec<(Month, MonthSummary)>> {
+        (1 - count..=0)
+            .map(|offset| {
+                let month = end.plus(offset);
+                Ok((month, self.month_summary(month)?))
+            })
+            .collect()
+    }
+
     /// The month's expenses grouped by payment method.
     pub fn payment_method_spending(&self, month: Month) -> Result<PaymentMethodSpending> {
         let mut stmt = self.conn.prepare(
@@ -1051,6 +1171,50 @@ fn backup(conn: &Connection, path: &Path, version: i64) -> Result<()> {
     conn.execute("VACUUM INTO ?1", [dest.to_string_lossy()])
         .with_context(|| format!("backing up database to {}", dest.display()))?;
     Ok(())
+}
+
+/// Checks that `src` is a Budget database this build can read.
+fn validate_backup(src: &Path) -> Result<()> {
+    let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening {}", src.display()))?;
+    let not_a_backup = || format!("{} isn't a Budget backup", src.display());
+    let version = schema_version(&conn).with_context(not_a_backup)?;
+    if version < 1 {
+        bail!("{}", not_a_backup());
+    }
+    if version > MIGRATIONS.len() as i64 {
+        bail!(
+            "this backup was created by a newer version of Budget \
+             (schema v{version}, this build supports up to v{}); please update the app",
+            MIGRATIONS.len()
+        );
+    }
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .with_context(not_a_backup)?;
+    if check != "ok" {
+        bail!("{} is damaged: {check}", src.display());
+    }
+    Ok(())
+}
+
+/// `path` with `suffix` appended to its file name.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Whether two paths name the same file, even if one doesn't exist yet.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolve = |p: &Path| {
+        p.canonicalize().or_else(|_| {
+            let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+            let dir = dir.unwrap_or(Path::new(".")).canonicalize()?;
+            Ok::<_, std::io::Error>(dir.join(p.file_name().unwrap_or_default()))
+        })
+    };
+    matches!((resolve(a), resolve(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// How a merchant is looked up in `merchant_categories`: trimmed and
@@ -1214,6 +1378,23 @@ mod tests {
         assert_eq!(s.income, Money(500000));
         assert_eq!(s.expenses, Money(15000));
         assert_eq!(s.net(), Money(485000));
+    }
+
+    #[test]
+    fn month_summaries_span_year_boundary_with_gaps() {
+        let db = Db::open_in_memory().unwrap();
+        add(&db, "2026-01-03", 1000, "Groceries");
+        add(&db, "2025-11-03", 2000, "Groceries");
+        let jan = Month {
+            year: 2026,
+            month: 1,
+        };
+        let list = db.month_summaries(jan, 3).unwrap();
+        let months: Vec<_> = list.iter().map(|(m, _)| m.key()).collect();
+        assert_eq!(months, ["2025-11", "2025-12", "2026-01"]);
+        assert_eq!(list[0].1.expenses, Money(2000));
+        assert!(list[1].1.is_empty());
+        assert_eq!(list[2].1.expenses, Money(1000));
     }
 
     #[test]
@@ -1476,6 +1657,74 @@ mod tests {
             .collect();
         assert_eq!(totals, [("Amex", Money(0)), ("Visa", Money(15000))]);
         assert_eq!((s.unassigned, s.unspecified), (Money(0), Money(800)));
+    }
+
+    #[test]
+    fn renaming_a_category_keeps_transactions_budgets_and_series() {
+        let db = Db::open_in_memory().unwrap();
+        let groceries = category(&db, "Groceries");
+        let t = add(&db, "2026-10-03", 6000, "Groceries");
+        db.set_budget(groceries, OCT, Some(Money(40000))).unwrap();
+        let series = db
+            .add_recurring(
+                &RecurringInput {
+                    start: OCT,
+                    end: None,
+                    frequency: Frequency::Monthly,
+                    day: 1,
+                    category_id: groceries,
+                    payment_method_id: None,
+                    note: String::new(),
+                },
+                Some(Money(100)),
+            )
+            .unwrap();
+
+        db.rename_category(groceries, "Food").unwrap();
+        assert_eq!(category(&db, "Food"), groceries);
+        assert!(
+            db.categories()
+                .unwrap()
+                .iter()
+                .all(|c| c.name != "Groceries")
+        );
+        assert_eq!(db.budget_for(groceries, OCT).unwrap(), Some(Money(40000)));
+        assert_eq!(
+            db.transaction_counts().unwrap().get(&Some(groceries)),
+            Some(&1)
+        );
+        let found = db.transactions_in(OCT).unwrap();
+        assert_eq!(
+            found.iter().find(|x| x.id == t).unwrap().category_id,
+            Some(groceries)
+        );
+        let r = db.recurring().unwrap();
+        assert_eq!(
+            r.iter().find(|x| x.id == series).unwrap().category_id,
+            Some(groceries)
+        );
+
+        // A change of case only, and the same name, are fine.
+        db.rename_category(groceries, "FOOD").unwrap();
+        db.rename_category(groceries, "FOOD").unwrap();
+        // The database still rejects an exact duplicate.
+        assert!(db.rename_category(groceries, "Housing").is_err());
+        assert!(db.rename_category(9999, "Nothing").is_err());
+    }
+
+    #[test]
+    fn renaming_a_payment_method_keeps_its_transactions() {
+        let db = Db::open_in_memory().unwrap();
+        let visa = db.add_payment_method("Visa").unwrap();
+        let t = pay(&db, "2026-10-03", 6000, "Groceries", Some(visa));
+        db.rename_payment_method(visa, "Chase Visa").unwrap();
+        assert_eq!(db.payment_methods().unwrap()[0].name, "Chase Visa");
+        assert_eq!(find(&db, t).payment_method_id, Some(visa));
+        assert_eq!(
+            db.payment_method_counts().unwrap().get(&Some(visa)),
+            Some(&1)
+        );
+        assert!(db.rename_payment_method(9999, "Nothing").is_err());
     }
 
     #[test]
@@ -2150,7 +2399,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         let r = db.recurring().unwrap().remove(0);
         assert_eq!(r.amounts, [(month("2026-01"), Some(Money(150000)))]);
         let t = &db.transactions_in(OCT).unwrap()[0];
@@ -2170,7 +2419,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         let t = &db.transactions_in(OCT).unwrap()[0];
         assert_eq!((t.amount, t.note.as_str()), (Money(1234), "milk"));
         assert_eq!(t.category_id, Some(category(&db, "Groceries")));
@@ -2183,7 +2432,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
             .unwrap();
-        let err = Db::init(conn).err().unwrap();
+        let err = Db::init(conn, None).err().unwrap();
         assert!(err.to_string().contains("newer version"));
     }
 
@@ -2205,6 +2454,169 @@ mod tests {
         std::fs::remove_file(dir.join("budget.db.bak-v1")).unwrap();
         Db::open(&path).unwrap();
         assert!(!dir.join("budget.db.bak-v1").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("budget-test-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn category_names(db: &Db) -> Vec<String> {
+        db.categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    #[test]
+    fn backs_up_and_restores() {
+        let dir = temp_dir("restore");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("Before", CategoryKind::Expense).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        // Backing up again replaces the file.
+        db.backup_to(&backup).unwrap();
+
+        db.add_category("After", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+        let names = category_names(&db);
+        assert!(names.contains(&"Before".to_string()));
+        assert!(!names.contains(&"After".to_string()));
+
+        // The data from before the restore is kept.
+        let kept = Db::open(&dir.join("budget.db.before-restore")).unwrap();
+        assert!(category_names(&kept).contains(&"After".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_rejects_other_files() {
+        let dir = temp_dir("reject");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        let before = category_names(&db).len();
+
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hello, this is not a database at all").unwrap();
+        assert!(db.restore_from(&text).is_err());
+
+        let unrelated = dir.join("unrelated.db");
+        Connection::open(&unrelated)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x)")
+            .unwrap();
+        assert!(db.restore_from(&unrelated).is_err());
+
+        let newer = dir.join("newer.db");
+        let conn = Connection::open(&newer).unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+            .unwrap();
+        drop(conn);
+        assert!(db.restore_from(&newer).is_err());
+
+        assert_eq!(category_names(&db).len(), before);
+        assert!(!dir.join("budget.db.before-restore").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_migrates_older_backup() {
+        let dir = temp_dir("older");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        let old = dir.join("old.db");
+        let conn = Connection::open(&old).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        drop(conn);
+        db.restore_from(&old).unwrap();
+        assert_eq!(schema_version(&db.conn).unwrap(), MIGRATIONS.len() as i64);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restoring_the_before_restore_file_undoes_the_restore() {
+        let dir = temp_dir("undo");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("One", CategoryKind::Expense).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        db.add_category("Two", CategoryKind::Expense).unwrap();
+
+        db.restore_from(&backup).unwrap();
+        assert!(!category_names(&db).contains(&"Two".to_string()));
+        db.restore_from(&dir.join("budget.db.before-restore"))
+            .unwrap();
+        assert!(category_names(&db).contains(&"Two".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_restore_keeps_the_first_before_restore_file() {
+        let dir = temp_dir("twice");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        db.add_category("First", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+        db.add_category("Second", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().contains(".before-restore") {
+                found.push(category_names(&Db::open(&path).unwrap()));
+            }
+        }
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|n| n.contains(&"First".to_string())));
+        assert!(found.iter().any(|n| n.contains(&"Second".to_string())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_the_live_database_as_a_source_or_destination() {
+        let dir = temp_dir("live");
+        let path = dir.join("budget.db");
+        let mut db = Db::open(&path).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        assert!(db.backup_to(&path).is_err());
+        assert!(db.restore_from(&path).is_err());
+        // Still the same, working database.
+        db.add_category("More", CategoryKind::Expense).unwrap();
+        assert!(category_names(&Db::open(&path).unwrap()).contains(&"More".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_backup_keeps_the_existing_file() {
+        let dir = temp_dir("keepold");
+        let db = Db::open(&dir.join("budget.db")).unwrap();
+        let dest = dir.join("backup.db");
+        std::fs::write(&dest, "previous").unwrap();
+        // A directory in the way makes the final replace fail.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(db.backup_to(&blocked).is_err());
+        assert!(!sibling(&blocked, ".tmp").exists());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "previous");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_restore_leaves_the_open_database_working() {
+        let dir = temp_dir("failrestore");
+        let path = dir.join("budget.db");
+        let mut db = Db::open(&path).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        db.restore_from(&dir.join("missing.db")).unwrap_err();
+        db.add_category("More", CategoryKind::Expense).unwrap();
+        assert!(category_names(&Db::open(&path).unwrap()).contains(&"More".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
