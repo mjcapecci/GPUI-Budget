@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::NaiveDate;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -306,6 +307,51 @@ impl AppState {
         let result = self.db.set_setting(THEME_KEY, mode.name());
         self.record(result);
         cx.notify();
+    }
+
+    /// The database file, if it isn't in memory.
+    pub fn db_path(&self) -> Option<PathBuf> {
+        self.db.path().map(Path::to_path_buf)
+    }
+
+    /// Write transactions to a CSV file: the given month's, or every
+    /// month's for `None`. Returns how many were exported.
+    pub fn export_csv(&mut self, month: Option<Month>, dest: &Path) -> Result<usize> {
+        let result = (|| {
+            let transactions = match month {
+                Some(m) => self.db.transactions_in(m)?,
+                None => self.db.all_transactions()?,
+            };
+            let csv = crate::export::transactions_csv(
+                &transactions,
+                &self.categories,
+                &self.payment_methods,
+            );
+            std::fs::write(dest, csv).with_context(|| format!("writing {}", dest.display()))?;
+            Ok(transactions.len())
+        })();
+        self.report(result)
+    }
+
+    /// Save a copy of the database to `dest`.
+    pub fn backup_to(&mut self, dest: &Path) -> Result<()> {
+        let result = self.db.backup_to(dest);
+        self.report(result)
+    }
+
+    /// Replace all data with the backup at `src`, then reload.
+    pub fn restore_from(&mut self, src: &Path, cx: &mut Context<Self>) -> Result<()> {
+        let result = self.db.restore_from(src).and_then(|()| self.reload());
+        let result = self.report(result);
+        cx.notify();
+        result
+    }
+
+    /// Record a failure for the UI and pass the result on to the caller.
+    /// A success clears the previous error.
+    fn report<T>(&mut self, result: Result<T>) -> Result<T> {
+        self.error = result.as_ref().err().map(|e| format!("{e:#}"));
+        result
     }
 
     fn apply(&mut self, cx: &mut Context<Self>, op: impl FnOnce(&Db) -> Result<()>) {

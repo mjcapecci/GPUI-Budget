@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use chrono::NaiveDate;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 use crate::model::{
     Category, CategoryKind, CategoryStatus, DueTransaction, Frequency, Money, Month, MonthSummary,
@@ -136,6 +136,8 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Db {
     conn: Connection,
+    /// The database file; `None` for an in-memory database.
+    path: Option<PathBuf>,
 }
 
 impl Db {
@@ -150,17 +152,17 @@ impl Db {
         if version > 0 && version < MIGRATIONS.len() as i64 {
             backup(&conn, path, version)?;
         }
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
     }
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let db = Db { conn };
+        let db = Db { conn, path };
         db.migrate()?;
         Ok(db)
     }
@@ -182,6 +184,62 @@ impl Db {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// The database file, or `None` for an in-memory database.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Writes a consistent copy of the database to `dest`, replacing any
+    /// file already there.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            std::fs::remove_file(dest).with_context(|| format!("replacing {}", dest.display()))?;
+        }
+        self.conn
+            .execute("VACUUM INTO ?1", [dest.to_string_lossy()])
+            .with_context(|| format!("backing up database to {}", dest.display()))?;
+        Ok(())
+    }
+
+    /// Replaces the database with the backup at `src`. The backup is checked
+    /// first, and the current data is kept next to the database as
+    /// `<name>.before-restore`. A backup from an older version is migrated.
+    pub fn restore_from(&mut self, src: &Path) -> Result<()> {
+        let path = self
+            .path
+            .clone()
+            .context("an in-memory database can't be restored")?;
+        validate_backup(src)?;
+
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".before-restore");
+        let saved = path.with_file_name(name);
+        self.backup_to(&saved)?;
+
+        // Release the live file before replacing it.
+        self.conn = Connection::open_in_memory()?;
+        match copy_over(src, &path).and_then(|()| Db::open(&path)) {
+            Ok(db) => {
+                *self = db;
+                Ok(())
+            }
+            Err(e) => {
+                // Put the previous data back so the app keeps working.
+                let back = copy_over(&saved, &path).and_then(|()| Db::open(&path));
+                match back {
+                    Ok(db) => {
+                        *self = db;
+                        Err(e.context("restoring from backup"))
+                    }
+                    Err(_) => Err(e.context(format!(
+                        "restoring from backup failed; your previous data is in {}",
+                        saved.display()
+                    ))),
+                }
+            }
+        }
     }
 
     // MARK: Settings
@@ -1050,6 +1108,47 @@ fn backup(conn: &Connection, path: &Path, version: i64) -> Result<()> {
     }
     conn.execute("VACUUM INTO ?1", [dest.to_string_lossy()])
         .with_context(|| format!("backing up database to {}", dest.display()))?;
+    Ok(())
+}
+
+/// Checks that `src` is a Budget database this build can read.
+fn validate_backup(src: &Path) -> Result<()> {
+    let conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening {}", src.display()))?;
+    let not_a_backup = || format!("{} isn't a Budget backup", src.display());
+    let version = schema_version(&conn).with_context(not_a_backup)?;
+    if version < 1 {
+        bail!("{}", not_a_backup());
+    }
+    if version > MIGRATIONS.len() as i64 {
+        bail!(
+            "this backup was created by a newer version of Budget \
+             (schema v{version}, this build supports up to v{}); please update the app",
+            MIGRATIONS.len()
+        );
+    }
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .with_context(not_a_backup)?;
+    if check != "ok" {
+        bail!("{} is damaged: {check}", src.display());
+    }
+    Ok(())
+}
+
+/// Copies `src` over `dest` via a temporary file, so `dest` is never left
+/// half-written, and removes the old database's journal files.
+fn copy_over(src: &Path, dest: &Path) -> Result<()> {
+    let mut name = dest.file_name().unwrap_or_default().to_owned();
+    name.push(".restoring");
+    let tmp = dest.with_file_name(name);
+    std::fs::copy(src, &tmp).with_context(|| format!("copying {}", src.display()))?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut n = dest.file_name().unwrap_or_default().to_owned();
+        n.push(suffix);
+        std::fs::remove_file(dest.with_file_name(n)).ok();
+    }
+    std::fs::rename(&tmp, dest).with_context(|| format!("replacing {}", dest.display()))?;
     Ok(())
 }
 
@@ -2150,7 +2249,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         let r = db.recurring().unwrap().remove(0);
         assert_eq!(r.amounts, [(month("2026-01"), Some(Money(150000)))]);
         let t = &db.transactions_in(OCT).unwrap()[0];
@@ -2170,7 +2269,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, None).unwrap();
         let t = &db.transactions_in(OCT).unwrap()[0];
         assert_eq!((t.amount, t.note.as_str()), (Money(1234), "milk"));
         assert_eq!(t.category_id, Some(category(&db, "Groceries")));
@@ -2183,7 +2282,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
             .unwrap();
-        let err = Db::init(conn).err().unwrap();
+        let err = Db::init(conn, None).err().unwrap();
         assert!(err.to_string().contains("newer version"));
     }
 
@@ -2205,6 +2304,87 @@ mod tests {
         std::fs::remove_file(dir.join("budget.db.bak-v1")).unwrap();
         Db::open(&path).unwrap();
         assert!(!dir.join("budget.db.bak-v1").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("budget-test-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn category_names(db: &Db) -> Vec<String> {
+        db.categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    #[test]
+    fn backs_up_and_restores() {
+        let dir = temp_dir("restore");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("Before", CategoryKind::Expense).unwrap();
+        let backup = dir.join("backup.db");
+        db.backup_to(&backup).unwrap();
+        // Backing up again replaces the file.
+        db.backup_to(&backup).unwrap();
+
+        db.add_category("After", CategoryKind::Expense).unwrap();
+        db.restore_from(&backup).unwrap();
+        let names = category_names(&db);
+        assert!(names.contains(&"Before".to_string()));
+        assert!(!names.contains(&"After".to_string()));
+
+        // The data from before the restore is kept.
+        let kept = Db::open(&dir.join("budget.db.before-restore")).unwrap();
+        assert!(category_names(&kept).contains(&"After".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_rejects_other_files() {
+        let dir = temp_dir("reject");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        db.add_category("Keep", CategoryKind::Expense).unwrap();
+        let before = category_names(&db).len();
+
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hello, this is not a database at all").unwrap();
+        assert!(db.restore_from(&text).is_err());
+
+        let unrelated = dir.join("unrelated.db");
+        Connection::open(&unrelated)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x)")
+            .unwrap();
+        assert!(db.restore_from(&unrelated).is_err());
+
+        let newer = dir.join("newer.db");
+        let conn = Connection::open(&newer).unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+            .unwrap();
+        drop(conn);
+        assert!(db.restore_from(&newer).is_err());
+
+        assert_eq!(category_names(&db).len(), before);
+        assert!(!dir.join("budget.db.before-restore").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_migrates_older_backup() {
+        let dir = temp_dir("older");
+        let mut db = Db::open(&dir.join("budget.db")).unwrap();
+        let old = dir.join("old.db");
+        let conn = Connection::open(&old).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        drop(conn);
+        db.restore_from(&old).unwrap();
+        assert_eq!(schema_version(&db.conn).unwrap(), MIGRATIONS.len() as i64);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
