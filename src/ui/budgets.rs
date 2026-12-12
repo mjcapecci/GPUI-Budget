@@ -7,7 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{ShowCategory, text_input};
+use super::{ShowCategory, card, pill, tabular_figures, text_input};
 use crate::model::{Money, Month};
 use crate::state::AppState;
 
@@ -158,97 +158,148 @@ impl Render for BudgetsView {
             .map(|m| m.0)
             .sum();
         let total_spent: i64 = state.statuses.iter().map(|s| s.spent.0).sum();
+        let over_count = state.statuses.iter().filter(|s| s.is_over_budget()).count();
 
-        let rows = state.statuses.iter().map(|status| {
-            let category_id = status.category.id;
-            let click_id = SharedString::from(format!("budget-{category_id}"));
-            let show_transactions =
-                cx.listener(move |_, _, _, cx| cx.emit(ShowCategory(Some(category_id))));
-            let over = status.is_over_budget();
-            let bar_color = if over {
-                theme.danger
-            } else if status.used_fraction() >= 0.85 {
-                theme.warning
-            } else {
-                theme.success
-            };
-            let detail = match status.remaining() {
-                Some(r) if r.0 < 0 => format!("{} spent · {} over", status.spent, Money(-r.0)),
-                Some(r) => format!("{} spent · {} left", status.spent, r),
-                None => format!("{} spent", status.spent),
-            };
+        let rows =
+            state.statuses.iter().enumerate().map(|(ix, status)| {
+                let category_id = status.category.id;
+                let click_id = SharedString::from(format!("budget-{category_id}"));
+                let show_transactions =
+                    cx.listener(move |_, _, _, cx| cx.emit(ShowCategory(Some(category_id))));
+                let over = status.is_over_budget();
+                let bar_color = if over {
+                    theme.danger
+                } else if status.used_fraction() >= 0.85 {
+                    theme.warning
+                } else {
+                    theme.primary
+                };
+                let detail = match status.remaining() {
+                    Some(r) if r.0 < 0 => format!("{} spent", status.spent),
+                    Some(r) => format!("{} spent · {} left", status.spent, r),
+                    None => format!("{} spent", status.spent),
+                };
 
-            h_flex()
-                .gap_4()
-                .py_3()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    v_flex()
-                        .id(click_id)
-                        .flex_1()
-                        .gap_1p5()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.list_hover))
-                        .on_click(show_transactions)
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(status.category.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(if over {
-                                            theme.danger
-                                        } else {
-                                            theme.muted_foreground
-                                        })
-                                        .child(detail),
-                                ),
-                        )
-                        .child(
-                            Progress::new(SharedString::from(format!(
-                                "progress-{}",
-                                status.category.id
-                            )))
-                            .value(status.used_fraction() * 100.0)
-                            .color(bar_color),
-                        ),
-                )
-                .children(self.inputs.get(&status.category.id).map(|input| {
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(div().text_color(theme.muted_foreground).child("$"))
-                        .child(text_input(input).w(px(110.)))
-                }))
-        });
+                h_flex()
+                    .gap_4()
+                    .px_3()
+                    .py_2()
+                    .items_center()
+                    .when(ix > 0, |this| {
+                        this.border_t_1().border_color(theme.border.opacity(0.6))
+                    })
+                    .child(
+                        v_flex()
+                            .id(click_id)
+                            .flex_1()
+                            .gap_2()
+                            .px_2()
+                            .py_1p5()
+                            .rounded(theme.radius)
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.list_hover))
+                            .on_click(show_transactions)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(status.category.name.clone()),
+                                    )
+                                    .children(status.remaining().filter(|r| r.0 < 0).map(|r| {
+                                        pill(format!("{} over", Money(-r.0)), theme.danger)
+                                    }))
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_features(tabular_figures())
+                                            .text_color(theme.muted_foreground)
+                                            .child(detail),
+                                    ),
+                            )
+                            .child(
+                                Progress::new(SharedString::from(format!(
+                                    "progress-{}",
+                                    status.category.id
+                                )))
+                                .value(status.used_fraction() * 100.0)
+                                .color(bar_color),
+                            ),
+                    )
+                    .children(self.inputs.get(&status.category.id).map(|input| {
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().text_color(theme.muted_foreground).child("$"))
+                            .child(text_input(input).w(px(110.)))
+                    }))
+            });
+
+        let used = if total_budget > 0 {
+            total_spent as f32 / total_budget as f32
+        } else {
+            0.
+        };
+        let overview = card(cx)
+            .flex_none()
+            .gap_3()
+            .p_4()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(tabular_figures())
+                            .child(Money(total_spent).to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("of {} budgeted", Money(total_budget))),
+                    )
+                    .child(div().flex_1())
+                    .when(over_count > 0, |this| {
+                        this.child(pill(
+                            match over_count {
+                                1 => "1 category over budget".to_string(),
+                                n => format!("{n} categories over budget"),
+                            },
+                            theme.danger,
+                        ))
+                    }),
+            )
+            .child(
+                Progress::new("progress-total")
+                    .value((used * 100.).min(100.))
+                    .color(if total_spent > total_budget && total_budget > 0 {
+                        theme.danger
+                    } else {
+                        theme.primary
+                    }),
+            )
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "Set a monthly limit for each category. Limits carry forward to later \
+                 months. Click a category to see its transactions.",
+            ));
 
         v_flex()
             .id("budgets")
             .size_full()
-            .p_6()
-            .gap_2()
+            .px_6()
+            .pt_1()
+            .pb_6()
+            .gap_4()
             .overflow_y_scrollbar()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .pb_2()
-                    .text_color(theme.muted_foreground)
-                    .child("Set a monthly limit for each category. Limits carry forward to later months. Click a category to see its transactions.")
-                    .child(format!("{} of {} budgeted", Money(total_spent), Money(total_budget))),
-            )
+            .child(overview)
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
-            .children(rows)
+            .child(card(cx).flex_none().py_1().children(rows))
     }
 }

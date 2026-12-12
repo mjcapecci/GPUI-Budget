@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::transactions::{OptionItem, category_items, payment_method_items, set_options};
-use super::{field, text_input};
+use super::{card, field, pill, text_input};
 use crate::import::{self, Extracted};
 use crate::model::{Category, CategoryKind, Money, PaymentMethod, TransactionInput};
 use crate::state::AppState;
@@ -358,7 +358,9 @@ impl ImportView {
         }
     }
 
-    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Import the selected rows. Unless `confirmed`, first asks whether to go
+    /// ahead when expenses would be imported without a payment method.
+    fn import(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let payment_method_id = self.payment_method.read(cx).selected_value().copied();
         let mut inputs = Vec::new();
         for row in &mut self.rows {
@@ -385,6 +387,8 @@ impl ImportView {
             );
         } else if inputs.is_empty() {
             self.form_error = Some("Select at least one transaction to import.".into());
+        } else if !confirmed && payment_method_id.is_none() && self.has_expense(&inputs, cx) {
+            self.confirm_no_payment_method(window, cx);
         } else {
             let count = inputs.len();
             if self
@@ -403,6 +407,36 @@ impl ImportView {
         cx.notify();
     }
 
+    /// Whether any of `inputs` is an expense, so would use the payment method.
+    fn has_expense(&self, inputs: &[TransactionInput], cx: &App) -> bool {
+        let state = self.state.read(cx);
+        inputs.iter().any(|input| {
+            state.category(input.category_id).map(|c| c.kind) == Some(CategoryKind::Expense)
+        })
+    }
+
+    /// "No payment method selected" with Import anyway and Cancel.
+    fn confirm_no_payment_method(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title("No payment method selected")
+                .description(
+                    "The expenses you're importing won't be linked to a card or account. \
+                     Import them without a payment method?",
+                )
+                .show_cancel(true)
+                .ok_text("Import anyway")
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.import(true, window, cx))
+                        .ok();
+                    true
+                })
+        });
+    }
+
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rows.clear();
         self.jobs.retain(|j| j.error.is_none());
@@ -417,13 +451,15 @@ impl ImportView {
         let has_key = self.state.read(cx).api_key().is_some();
         v_flex()
             .id("drop-zone")
+            .flex_none()
             .gap_3()
-            .p_6()
+            .p_8()
             .items_center()
-            .rounded_lg()
+            .rounded(theme.radius_lg)
             .border_2()
             .border_dashed()
-            .border_color(theme.border)
+            .border_color(theme.input)
+            .bg(theme.group_box)
             .drag_over::<ExternalPaths>(|style, _, _, cx| {
                 style
                     .border_color(cx.theme().primary)
@@ -436,6 +472,18 @@ impl ImportView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus(window, cx)),
+            )
+            .child(
+                div()
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.primary.opacity(0.12))
+                    .text_color(theme.primary)
+                    .text_lg()
+                    .child("↓"),
             )
             .child(
                 div()
@@ -510,16 +558,14 @@ impl ImportView {
             .gap_3()
             .px_3()
             .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
             .child(div().w(px(20.)))
-            .child(div().w(px(170.)).child("Date"))
-            .child(div().flex_1().child("Note"))
-            .child(div().w(px(190.)).child("Category"))
-            .child(div().w(px(110.)).child("Amount"))
+            .child(div().w(px(170.)).child("DATE"))
+            .child(div().flex_1().child("NOTE"))
+            .child(div().w(px(190.)).child("CATEGORY"))
+            .child(div().w(px(110.)).child("AMOUNT"))
     }
 
     fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
@@ -536,8 +582,8 @@ impl ImportView {
             .gap_1()
             .px_3()
             .py_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .border_t_1()
+            .border_color(theme.border.opacity(0.6))
             .when(row.invalid, |this| this.bg(theme.danger.opacity(0.08)))
             .child(
                 h_flex()
@@ -579,7 +625,7 @@ impl ImportView {
                         .gap_3()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .children(flags)
+                        .children(flags.into_iter().map(|f| pill(f, theme.muted_foreground)))
                         .children(
                             row.duplicate
                                 .clone()
@@ -601,9 +647,10 @@ impl ImportView {
             .min_h_0()
             .gap_3()
             .child(
-                v_flex()
+                card(cx)
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(self.render_header(cx))
                     .child(
                         v_flex()
@@ -650,7 +697,9 @@ impl ImportView {
                                 n => format!("Import {n} transactions"),
                             })
                             .disabled(selected == 0)
-                            .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.import(false, window, cx)),
+                            ),
                     ),
             )
     }
@@ -660,7 +709,9 @@ impl Render for ImportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
-            .p_6()
+            .px_6()
+            .pt_1()
+            .pb_6()
             .gap_4()
             .track_focus(&self.focus_handle)
             .key_context(CONTEXT)

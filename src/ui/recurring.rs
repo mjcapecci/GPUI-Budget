@@ -14,7 +14,10 @@ use super::transactions::{
     OptionItem, category_items, end_date_picker, frequency_select, payment_method_items,
     selected_frequency, set_options,
 };
-use super::{field, text_input, truncated_text};
+use super::{
+    amount_color, card, card_title, field, pill, signed_amount, tabular_figures, text_input,
+    truncated_text,
+};
 use crate::model::{
     Category, CategoryKind, Money, Month, PaymentMethod, Recurring, RecurringInput, UNASSIGNED,
 };
@@ -343,21 +346,18 @@ impl RecurringView {
                 .collect();
             format!("Amounts: {}", changes.join(" · "))
         });
-        v_flex()
-            .gap_2()
+        card(cx)
+            .flex_none()
+            .gap_3()
             .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(if editing.is_some() {
-                        "Edit recurring transaction"
-                    } else {
-                        "Add recurring transaction"
-                    }),
-            )
+            .when(editing.is_some(), |this| {
+                this.border_color(cx.theme().primary.opacity(0.6))
+            })
+            .child(card_title(if editing.is_some() {
+                "Edit recurring transaction"
+            } else {
+                "Add recurring transaction"
+            }))
             .child(
                 h_flex()
                     .gap_3()
@@ -538,6 +538,8 @@ impl RecurringView {
                 )
         } else {
             h_flex()
+                .min_w(px(130.))
+                .justify_end()
                 .gap_1()
                 .when(next.is_some() && r.start <= current, |this| {
                     this.child(
@@ -568,11 +570,11 @@ impl RecurringView {
         h_flex()
             .id(SharedString::from(format!("recurring-{id}")))
             .gap_4()
-            .px_3()
-            .py_2()
+            .px_4()
+            .py_2p5()
             .items_center()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.border.opacity(0.6))
             .cursor_pointer()
             .hover(|this| this.bg(theme.list_hover))
             .when(selected || confirming, |this| this.bg(theme.list_active))
@@ -601,25 +603,26 @@ impl RecurringView {
                             .text_color(theme.muted_foreground),
                     ),
             )
-            .child(
+            .child(h_flex().w(px(130.)).child(if next.is_some() {
                 div()
-                    .w(px(130.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(status),
-            )
+                    .child(status)
+            } else {
+                pill(status, theme.muted_foreground)
+            }))
             .child(
                 div()
                     .w(px(110.))
                     .text_right()
                     .font_weight(FontWeight::MEDIUM)
-                    .when(is_income && next.is_some(), |this| {
-                        this.text_color(theme.success)
+                    .font_features(tabular_figures())
+                    .when(next.is_some(), |this| {
+                        this.text_color(amount_color(is_income, cx))
                     })
                     .child(match amount {
                         None => "Varies".to_string(),
-                        Some(amount) if is_income => format!("+{amount}"),
-                        Some(amount) => format!("-{amount}"),
+                        Some(amount) => signed_amount(amount, is_income),
                     }),
             )
             .child(actions)
@@ -644,30 +647,31 @@ impl Render for RecurringView {
         let empty = rows.is_empty();
         v_flex()
             .size_full()
-            .p_6()
+            .px_6()
+            .pt_1()
+            .pb_6()
             .gap_4()
             .child(self.render_form(cx))
             .child(
-                v_flex()
-                    .id("recurring-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .children(rows)
-                    .child(
-                        div()
-                            .p_3()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if empty {
-                                "No recurring transactions yet. Add one here, or check \
+                card(cx).flex_1().min_h_0().overflow_hidden().child(
+                    v_flex()
+                        .id("recurring-list")
+                        .size_full()
+                        .overflow_y_scrollbar()
+                        .children(rows)
+                        .child(
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if empty {
+                                    "No recurring transactions yet. Add one here, or check \
                                  \"Repeat\" when adding a transaction."
-                            } else {
-                                "Click a recurring transaction to edit it."
-                            }),
-                    ),
+                                } else {
+                                    "Click a recurring transaction to edit it."
+                                }),
+                        ),
+                ),
             )
     }
 }

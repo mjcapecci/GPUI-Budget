@@ -107,10 +107,28 @@ undivided rows, and little visual hierarchy between the form, filters and
 list.
 
 **Acceptance criteria:**
-- [ ] Decide on a direction first (spacing, type scale, color accents, how
+- [x] Decide on a direction first (spacing, type scale, color accents, how
       income/expense and over-budget read at a glance).
 - [ ] Apply it consistently across Transactions, Import, Budgets, Summary and
       Settings, in light and dark mode.
+
+**Direction — "calm cards":**
+- **Surfaces:** pages sit on a slightly tinted background; the form, filters,
+  lists, budgets and charts sit on raised cards (`ui::card`). Rows inside a
+  card are split by hairline dividers, not boxed.
+- **Accent:** one teal accent for the selected sidebar page, primary buttons,
+  focus rings and the spending chart. Everything else stays neutral.
+- **Type scale:** page title 20 semibold · card title 14 semibold · body at
+  the default size · secondary text 14 · column headers and captions 12, with
+  headers uppercase and muted.
+- **Money at a glance:** income green with "+", expenses in the normal text
+  color with "−"; amounts right-aligned in tabular figures. Estimated amounts
+  are muted with "≈".
+- **Status:** over budget is a red pill and red bar; nearly used (≥ 85%) is
+  amber; on track is teal. Pending bills and due recurring transactions use
+  amber and accent callouts.
+- **Transactions list:** when sorted by date, grouped by day under a heading
+  with that day's net.
 
 ---
 
