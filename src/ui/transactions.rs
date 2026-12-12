@@ -15,8 +15,8 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 use super::{
-    amount_color, callout, card, card_title, field, signed_amount, tabular_figures, text_input,
-    truncated_text,
+    amount_color, callout, card, card_title, field, hint, signed_amount, tabular_figures,
+    text_input, truncated_text,
 };
 use crate::model::{
     Category, CategoryKind, DueTransaction, Frequency, Money, Month, PaymentMethod, Transaction,
@@ -24,7 +24,7 @@ use crate::model::{
 };
 use crate::state::{AppState, Repeat};
 
-actions!(transactions, [UndoDelete]);
+actions!(transactions, [UndoDelete, CancelEdit]);
 
 const CONTEXT: &str = "TransactionsView";
 
@@ -32,9 +32,12 @@ const CONTEXT: &str = "TransactionsView";
 const UNDO_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// ⌘Z on the Transactions page restores the last deleted transaction. Text
-/// inputs on the page keep their own undo.
+/// inputs on the page keep their own undo. Esc cancels an edit.
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-z", UndoDelete, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("secondary-z", UndoDelete, Some(CONTEXT)),
+        KeyBinding::new("escape", CancelEdit, Some(CONTEXT)),
+    ]);
 }
 
 /// The last deleted transaction, kept until the Undo bar goes away.
@@ -658,6 +661,28 @@ impl TransactionsView {
         self.amount.update(cx, |i, cx| i.focus(window, cx));
     }
 
+    /// Start a new entry with the cursor in the Amount field, dropping any
+    /// edit in progress.
+    pub fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.reset_form(window, cx);
+        } else {
+            self.amount.update(cx, |i, cx| i.focus(window, cx));
+        }
+    }
+
+    /// Put the cursor in the search box.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Esc: cancel the edit in progress. Does nothing when adding.
+    fn cancel_edit(&mut self, _: &CancelEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.reset_form(window, cx);
+        }
+    }
+
     /// Delete a transaction and offer to undo it, replacing any earlier undo.
     fn delete(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(transaction) = self
@@ -748,7 +773,14 @@ impl TransactionsView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(field("Amount", text_input(&self.amount), cx).w(px(120.)))
+                    .child(
+                        field(
+                            "Amount",
+                            hint("amount", "New transaction (⌘N)", text_input(&self.amount)),
+                            cx,
+                        )
+                        .w(px(120.)),
+                    )
                     .child(
                         field(
                             "Category",
@@ -793,9 +825,15 @@ impl TransactionsView {
                     .items_end()
                     .child(field("Note", text_input(&self.note), cx).flex_1())
                     .when(editing, |this| {
-                        this.child(Button::new("cancel").ghost().label("Cancel").on_click(
-                            cx.listener(|this, _, window, cx| this.reset_form(window, cx)),
-                        ))
+                        this.child(
+                            Button::new("cancel")
+                                .ghost()
+                                .label("Cancel")
+                                .tooltip("Cancel (Esc)")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.reset_form(window, cx)),
+                                ),
+                        )
                     })
                     .child(
                         Button::new("submit")
@@ -1150,7 +1188,7 @@ impl TransactionsView {
         h_flex()
             .gap_3()
             .items_center()
-            .child(text_input(&self.search).flex_1())
+            .child(hint("search", "Search (⌘F)", text_input(&self.search)).flex_1())
             // Select fills its parent, so size a wrapper rather than the Select.
             .child(
                 div().w(px(200.)).child(
@@ -1522,6 +1560,7 @@ impl Render for TransactionsView {
             .track_focus(&self.focus_handle)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::undo_delete))
+            .on_action(cx.listener(Self::cancel_edit))
             .children(self.render_pending(cx))
             .children(self.render_due(cx))
             .child(self.render_form(cx))
