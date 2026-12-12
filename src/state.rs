@@ -9,8 +9,9 @@ use gpui_kit::*;
 use crate::db::Db;
 use crate::import::{API_KEY_ENV, API_KEY_SETTING};
 use crate::model::{
-    Category, CategoryKind, CategoryStatus, DueTransaction, Frequency, Money, Month, MonthSummary,
-    PaymentMethod, PaymentMethodSpending, Recurring, RecurringInput, Transaction, TransactionInput,
+    Category, CategoryKind, CategoryStatus, Change, DueTransaction, Frequency, Money, Month,
+    MonthSummary, PaymentMethod, PaymentMethodSpending, Recurring, RecurringInput, TREND_MONTHS,
+    Transaction, TransactionInput,
 };
 
 const THEME_KEY: &str = "theme";
@@ -45,6 +46,8 @@ pub struct AppState {
     pub statuses: Vec<CategoryStatus>,
     pub summary: MonthSummary,
     pub payment_method_spending: PaymentMethodSpending,
+    /// The last `TREND_MONTHS` months ending at the selected month, oldest first.
+    pub trend: Vec<(Month, MonthSummary)>,
     pub recurring: Vec<Recurring>,
     /// Recurring payments in the selected month not yet added or skipped.
     pub due: Vec<DueTransaction>,
@@ -71,6 +74,7 @@ impl AppState {
             statuses: Vec::new(),
             summary: MonthSummary::default(),
             payment_method_spending: PaymentMethodSpending::default(),
+            trend: Vec::new(),
             recurring: Vec::new(),
             due: Vec::new(),
             skipped: 0,
@@ -80,6 +84,21 @@ impl AppState {
         let result = state.reload();
         state.record(result);
         state
+    }
+
+    /// How the selected month compares with the one before it, as
+    /// (income, expenses, net). Each is `None` when the previous month has
+    /// no transactions.
+    pub fn changes(&self) -> (Option<Change>, Option<Change>, Option<Change>) {
+        let [.., (_, prev), (_, cur)] = self.trend.as_slice() else {
+            return (None, None, None);
+        };
+        let has = !prev.is_empty();
+        (
+            Change::between(cur.income, prev.income, has),
+            Change::between(cur.expenses, prev.expenses, has),
+            Change::between(cur.net(), prev.net(), has),
+        )
     }
 
     pub fn category(&self, id: i64) -> Option<&Category> {
@@ -384,6 +403,7 @@ impl AppState {
         self.statuses = self.db.category_statuses(self.month)?;
         self.summary = self.db.month_summary(self.month)?;
         self.payment_method_spending = self.db.payment_method_spending(self.month)?;
+        self.trend = self.db.month_summaries(self.month, TREND_MONTHS)?;
         self.recurring = self.db.recurring()?;
         self.due = self.db.due_transactions(self.month)?;
         self.skipped = self.db.skipped_count(self.month)?;
