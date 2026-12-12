@@ -122,6 +122,29 @@ pub fn validate_payment_method_name(
     )
 }
 
+/// Check a new name for an existing category. Like
+/// [`validate_category_name`], but the category itself doesn't count as a
+/// duplicate, so a change of case is allowed.
+pub fn validate_category_rename(
+    name: &str,
+    id: i64,
+    existing: &[Category],
+) -> Result<String, String> {
+    let others = existing.iter().filter(|c| c.id != id);
+    validate_name(name, others.map(|c| c.name.as_str()), "category")
+}
+
+/// Check a new name for an existing payment method, like
+/// [`validate_category_rename`].
+pub fn validate_payment_method_rename(
+    name: &str,
+    id: i64,
+    existing: &[PaymentMethod],
+) -> Result<String, String> {
+    let others = existing.iter().filter(|p| p.id != id);
+    validate_name(name, others.map(|p| p.name.as_str()), "payment method")
+}
+
 fn validate_name<'a>(
     name: &str,
     mut existing: impl Iterator<Item = &'a str>,
@@ -710,6 +733,47 @@ mod tests {
         assert!(validate_category_name("   ", &existing).is_err());
         assert!(validate_category_name("food", &existing).is_err());
         assert!(validate_category_name("unassigned", &existing).is_err());
+    }
+
+    #[test]
+    fn rename_validation_ignores_the_item_itself() {
+        let categories = [
+            Category {
+                id: 1,
+                name: "Food".into(),
+                kind: CategoryKind::Expense,
+            },
+            Category {
+                id: 2,
+                name: "Pets".into(),
+                kind: CategoryKind::Expense,
+            },
+        ];
+        assert_eq!(
+            validate_category_rename("food", 1, &categories),
+            Ok("food".into())
+        );
+        assert_eq!(
+            validate_category_rename(" Food ", 1, &categories),
+            Ok("Food".into())
+        );
+        assert!(validate_category_rename("pets", 1, &categories).is_err());
+        assert!(validate_category_rename("Unassigned", 1, &categories).is_err());
+        assert!(validate_category_rename("  ", 1, &categories).is_err());
+
+        let methods = [
+            PaymentMethod {
+                id: 1,
+                name: "Visa".into(),
+            },
+            PaymentMethod {
+                id: 2,
+                name: "Amex".into(),
+            },
+        ];
+        assert!(validate_payment_method_rename("VISA", 1, &methods).is_ok());
+        assert!(validate_payment_method_rename("amex", 1, &methods).is_err());
+        assert!(validate_payment_method_rename("unassigned", 1, &methods).is_err());
     }
 
     #[test]

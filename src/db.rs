@@ -327,6 +327,20 @@ impl Db {
         Ok(id)
     }
 
+    /// Rename a category in place. Transactions, budgets, recurring
+    /// transactions and import history refer to it by id, so they all keep it.
+    pub fn rename_category(&self, id: i64, name: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE categories SET name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .context("renaming category")?;
+        anyhow::ensure!(changed == 1, "That category no longer exists.");
+        Ok(())
+    }
+
     /// Delete a category. Its transactions in every month, and its recurring
     /// transactions, become unassigned, remembering the old category, and its
     /// budgets are removed. Returns the number of transactions that were
@@ -396,6 +410,20 @@ impl Db {
         }
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Rename a payment method in place. Transactions and recurring
+    /// transactions refer to it by id, so they all keep it.
+    pub fn rename_payment_method(&self, id: i64, name: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE payment_methods SET name = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .context("renaming payment method")?;
+        anyhow::ensure!(changed == 1, "That payment method no longer exists.");
+        Ok(())
     }
 
     /// Delete a payment method. Its transactions in every month, and its
@@ -1600,6 +1628,74 @@ mod tests {
             .collect();
         assert_eq!(totals, [("Amex", Money(0)), ("Visa", Money(15000))]);
         assert_eq!((s.unassigned, s.unspecified), (Money(0), Money(800)));
+    }
+
+    #[test]
+    fn renaming_a_category_keeps_transactions_budgets_and_series() {
+        let db = Db::open_in_memory().unwrap();
+        let groceries = category(&db, "Groceries");
+        let t = add(&db, "2026-10-03", 6000, "Groceries");
+        db.set_budget(groceries, OCT, Some(Money(40000))).unwrap();
+        let series = db
+            .add_recurring(
+                &RecurringInput {
+                    start: OCT,
+                    end: None,
+                    frequency: Frequency::Monthly,
+                    day: 1,
+                    category_id: groceries,
+                    payment_method_id: None,
+                    note: String::new(),
+                },
+                Some(Money(100)),
+            )
+            .unwrap();
+
+        db.rename_category(groceries, "Food").unwrap();
+        assert_eq!(category(&db, "Food"), groceries);
+        assert!(
+            db.categories()
+                .unwrap()
+                .iter()
+                .all(|c| c.name != "Groceries")
+        );
+        assert_eq!(db.budget_for(groceries, OCT).unwrap(), Some(Money(40000)));
+        assert_eq!(
+            db.transaction_counts().unwrap().get(&Some(groceries)),
+            Some(&1)
+        );
+        let found = db.transactions_in(OCT).unwrap();
+        assert_eq!(
+            found.iter().find(|x| x.id == t).unwrap().category_id,
+            Some(groceries)
+        );
+        let r = db.recurring().unwrap();
+        assert_eq!(
+            r.iter().find(|x| x.id == series).unwrap().category_id,
+            Some(groceries)
+        );
+
+        // A change of case only, and the same name, are fine.
+        db.rename_category(groceries, "FOOD").unwrap();
+        db.rename_category(groceries, "FOOD").unwrap();
+        // The database still rejects an exact duplicate.
+        assert!(db.rename_category(groceries, "Housing").is_err());
+        assert!(db.rename_category(9999, "Nothing").is_err());
+    }
+
+    #[test]
+    fn renaming_a_payment_method_keeps_its_transactions() {
+        let db = Db::open_in_memory().unwrap();
+        let visa = db.add_payment_method("Visa").unwrap();
+        let t = pay(&db, "2026-10-03", 6000, "Groceries", Some(visa));
+        db.rename_payment_method(visa, "Chase Visa").unwrap();
+        assert_eq!(db.payment_methods().unwrap()[0].name, "Chase Visa");
+        assert_eq!(find(&db, t).payment_method_id, Some(visa));
+        assert_eq!(
+            db.payment_method_counts().unwrap().get(&Some(visa)),
+            Some(&1)
+        );
+        assert!(db.rename_payment_method(9999, "Nothing").is_err());
     }
 
     #[test]

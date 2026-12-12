@@ -9,24 +9,9 @@ A `Blocked` item has a **Blocked:** line saying what it's waiting on.
 
 | ID | Title | Status | Priority |
 | --- | --- | --- | --- |
-| [BUD-6](#bud-6-rename-categories-and-payment-methods) | Rename categories and payment methods | To do | Low |
 | [BUD-7](#bud-7-month-over-month-trends) | Month-over-month trends | To do | Low |
 | [BUD-9](#bud-9-totals-for-the-shown-transactions) | Totals for the shown transactions | To do | Low |
 | [BUD-10](#bud-10-visual-refresh) | Visual refresh | In progress | Low |
-
----
-
-## BUD-6: Rename categories and payment methods
-
-**Status:** To do · **Priority:** Low
-
-**Problem:** Fixing a typo means deleting and re-adding. Re-adding only
-restores transactions on an exact name match, and the category's budget
-history is lost.
-
-**Acceptance criteria:**
-- [ ] Rename in place from Settings, keeping transactions and budgets.
-- [ ] Same validation as adding (unique, not "Unassigned").
 
 ---
 
@@ -90,12 +75,22 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
+| BUD-6 | Rename categories and payment methods | 2026-12-12 | #13 |
 | BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
 | BUD-4 | CSV export and backup/restore | 2026-12-12 | #11 |
 | BUD-8 | Jump to current month | 2026-12-12 | #9 |
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
+
+### BUD-6: Rename categories and payment methods
+
+**Status:** Done
+
+**Shipped:**
+- [x] Rename in place from Settings, keeping transactions and budgets.
+- [x] Same validation as adding (unique, not "Unassigned"). The item being
+      renamed doesn't count as a duplicate, so a change of case works.
 
 ### BUD-5: Keyboard shortcuts
 
