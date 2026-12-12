@@ -43,6 +43,7 @@ pub fn install_theme(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     import::bind_keys(cx);
     transactions::bind_keys(cx);
+    app_view::bind_keys(cx);
 }
 
 use std::cell::Cell;
@@ -132,6 +133,14 @@ pub(super) fn text_input(state: &Entity<InputState>) -> Div {
             focus.update(cx, |input, cx| input.focus(window, cx));
         })
         .child(Input::new(state))
+}
+
+/// Wrap `child` so hovering it shows a tooltip, used to advertise a shortcut.
+pub(super) fn hint(id: &'static str, text: &'static str, child: Div) -> Stateful<Div> {
+    div()
+        .id(id)
+        .child(child.w_full())
+        .tooltip(move |window, cx| Tooltip::new(text).build(window, cx))
 }
 
 /// A small muted caption above a form field.
