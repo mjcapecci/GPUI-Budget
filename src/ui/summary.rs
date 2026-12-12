@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::{ShowCategory, card, card_title, signed_amount, tabular_figures};
-use crate::model::{Money, UNASSIGNED};
+use crate::model::{Change, Money, Month, UNASSIGNED};
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -35,7 +35,39 @@ impl SummaryView {
 
 impl EventEmitter<ShowCategory> for SummaryView {}
 
-fn stat_card(label: &'static str, value: String, color: Hsla, cx: &App) -> impl IntoElement {
+/// One month of the trend chart.
+#[derive(Clone)]
+struct TrendBar {
+    month: Month,
+    dollars: f64,
+    selected: bool,
+}
+
+/// The change since last month under a stat card's figure. `up_is_good` is
+/// false for expenses, where an increase is shown in the danger color.
+fn change_line(change: Option<Change>, up_is_good: bool, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let (text, color) = match change {
+        None => ("No data last month".to_string(), theme.muted_foreground),
+        Some(c) => {
+            let color = match c.delta.0 {
+                0 => theme.muted_foreground,
+                d if (d > 0) == up_is_good => theme.success,
+                _ => theme.danger,
+            };
+            (c.label(), color)
+        }
+    };
+    div().text_xs().text_color(color).child(text)
+}
+
+fn stat_card(
+    label: &'static str,
+    value: String,
+    color: Hsla,
+    change: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     card(cx)
         .flex_1()
         .gap_1()
@@ -55,6 +87,7 @@ fn stat_card(label: &'static str, value: String, color: Hsla, cx: &App) -> impl 
                 .text_color(color)
                 .child(value),
         )
+        .child(change)
 }
 
 /// One line of the payment method table. `muted` marks the catch-all rows.
@@ -90,6 +123,18 @@ impl Render for SummaryView {
         let theme = cx.theme();
         let summary = state.summary.clone();
         let net = summary.net();
+        let (income_change, expense_change, net_change) = state.changes();
+
+        let trend_bars: Vec<TrendBar> = state
+            .trend
+            .iter()
+            .map(|(month, s)| TrendBar {
+                month: *month,
+                dollars: s.expenses.0 as f64 / 100.0,
+                selected: *month == state.month,
+            })
+            .collect();
+        let trend_empty = state.trend.iter().all(|(_, s)| s.expenses.0 == 0);
 
         let spending = &state.payment_method_spending;
         let mut payment_rows: Vec<AnyElement> = spending
@@ -188,12 +233,14 @@ impl Render for SummaryView {
                         "INCOME",
                         summary.income.to_string(),
                         theme.success,
+                        change_line(income_change, true, cx),
                         cx,
                     ))
                     .child(stat_card(
                         "EXPENSES",
                         summary.expenses.to_string(),
                         theme.foreground,
+                        change_line(expense_change, false, cx),
                         cx,
                     ))
                     .child(stat_card(
@@ -204,6 +251,7 @@ impl Render for SummaryView {
                         } else {
                             theme.success
                         },
+                        change_line(net_change, true, cx),
                         cx,
                     )),
             )
@@ -228,6 +276,44 @@ impl Render for SummaryView {
                             ),
                     )
                     .child(chart),
+            )
+            .child(
+                card(cx)
+                    .flex_none()
+                    .gap_3()
+                    .p_4()
+                    .child(card_title("Spending, last 12 months"))
+                    .child(if trend_empty {
+                        div()
+                            .p_6()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child("No spending recorded in this period.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .h(px(220.))
+                            .child(
+                                BarChart::new(trend_bars)
+                                    .band(|b: &TrendBar| {
+                                        b.month.first_day().format("%b").to_string()
+                                    })
+                                    .tooltip_title(|b: &TrendBar| b.month.short_label().into())
+                                    .value(|b: &TrendBar| b.dollars)
+                                    .fill(move |b: &TrendBar, _, _, _| {
+                                        if b.selected {
+                                            normal
+                                        } else {
+                                            normal.opacity(0.45)
+                                        }
+                                    })
+                                    .tooltip_value(|_, v| {
+                                        Money((v * 100.0).round() as i64).to_string().into()
+                                    })
+                                    .corner_radii(px(4.)),
+                            )
+                            .into_any_element()
+                    }),
             )
             .when(!payment_rows.is_empty(), |this| {
                 this.child(

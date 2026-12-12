@@ -1102,6 +1102,18 @@ impl Db {
         Ok(summary)
     }
 
+    /// Summaries of the `count` months ending at `end`, oldest first. Months
+    /// with no transactions are included with zero totals. Like
+    /// `month_summary`, amounts still pending count at their estimate.
+    pub fn month_summaries(&self, end: Month, count: i32) -> Result<Vec<(Month, MonthSummary)>> {
+        (1 - count..=0)
+            .map(|offset| {
+                let month = end.plus(offset);
+                Ok((month, self.month_summary(month)?))
+            })
+            .collect()
+    }
+
     /// The month's expenses grouped by payment method.
     pub fn payment_method_spending(&self, month: Month) -> Result<PaymentMethodSpending> {
         let mut stmt = self.conn.prepare(
@@ -1366,6 +1378,23 @@ mod tests {
         assert_eq!(s.income, Money(500000));
         assert_eq!(s.expenses, Money(15000));
         assert_eq!(s.net(), Money(485000));
+    }
+
+    #[test]
+    fn month_summaries_span_year_boundary_with_gaps() {
+        let db = Db::open_in_memory().unwrap();
+        add(&db, "2026-01-03", 1000, "Groceries");
+        add(&db, "2025-11-03", 2000, "Groceries");
+        let jan = Month {
+            year: 2026,
+            month: 1,
+        };
+        let list = db.month_summaries(jan, 3).unwrap();
+        let months: Vec<_> = list.iter().map(|(m, _)| m.key()).collect();
+        assert_eq!(months, ["2025-11", "2025-12", "2026-01"]);
+        assert_eq!(list[0].1.expenses, Money(2000));
+        assert!(list[1].1.is_empty());
+        assert_eq!(list[2].1.expenses, Money(1000));
     }
 
     #[test]

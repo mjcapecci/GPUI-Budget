@@ -9,21 +9,8 @@ A `Blocked` item has a **Blocked:** line saying what it's waiting on.
 
 | ID | Title | Status | Priority |
 | --- | --- | --- | --- |
-| [BUD-7](#bud-7-month-over-month-trends) | Month-over-month trends | To do | Low |
 | [BUD-9](#bud-9-totals-for-the-shown-transactions) | Totals for the shown transactions | To do | Low |
 | [BUD-10](#bud-10-visual-refresh) | Visual refresh | In progress | Low |
-
----
-
-## BUD-7: Month-over-month trends
-
-**Status:** To do · **Priority:** Low
-
-**Problem:** Summary only shows the selected month.
-
-**Acceptance criteria:**
-- [ ] A 6–12 month spending chart on Summary.
-- [ ] "vs. last month" change on the Income, Expenses and Net cards.
 
 ---
 
@@ -75,6 +62,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
+| BUD-7 | Month-over-month trends | 2026-12-12 | #14 |
 | BUD-6 | Rename categories and payment methods | 2026-12-12 | #13 |
 | BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
 | BUD-4 | CSV export and backup/restore | 2026-12-12 | #11 |
@@ -82,6 +70,16 @@ list.
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
+
+### BUD-7: Month-over-month trends
+
+**Status:** Done · **Priority:** Low
+
+**Problem:** Summary only shows the selected month.
+
+**Shipped:**
+- [x] A 6–12 month spending chart on Summary.
+- [x] "vs. last month" change on the Income, Expenses and Net cards.
 
 ### BUD-6: Rename categories and payment methods
 

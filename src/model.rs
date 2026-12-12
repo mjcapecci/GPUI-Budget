@@ -543,6 +543,57 @@ impl MonthSummary {
     }
 }
 
+/// How many months the Summary trend chart shows, ending at the selected month.
+pub const TREND_MONTHS: i32 = 12;
+
+impl MonthSummary {
+    /// Whether anything was recorded in the month.
+    pub fn is_empty(&self) -> bool {
+        self.income.0 == 0 && self.expenses.0 == 0
+    }
+}
+
+/// How a figure moved since the previous month.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Change {
+    /// `current - previous`.
+    pub delta: Money,
+    /// The change relative to the size of the previous figure, rounded to a
+    /// whole percent. `None` when the previous figure was zero.
+    pub percent: Option<i64>,
+}
+
+impl Change {
+    /// Compare with the previous month's figure. `None` when there is nothing
+    /// to compare with: the previous month has no transactions at all.
+    pub fn between(current: Money, previous: Money, previous_has_data: bool) -> Option<Change> {
+        if !previous_has_data {
+            return None;
+        }
+        let delta = current.0 - previous.0;
+        let percent = (previous.0 != 0)
+            .then(|| (delta as f64 / previous.0.abs() as f64 * 100.0).round() as i64);
+        Some(Change {
+            delta: Money(delta),
+            percent,
+        })
+    }
+
+    /// Like "+$120.00 (+5%) vs. last month". The percentage is left out when
+    /// the previous figure was zero.
+    pub fn label(&self) -> String {
+        if self.delta.0 == 0 {
+            return "No change vs. last month".to_string();
+        }
+        let sign = if self.delta.0 > 0 { "+" } else { "−" };
+        let amount = Money(self.delta.0.abs());
+        match self.percent {
+            Some(p) => format!("{sign}{amount} ({sign}{}%) vs. last month", p.abs()),
+            None => format!("{sign}{amount} vs. last month"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,5 +843,52 @@ mod tests {
             Err("A payment method named \"Chase Visa\" already exists.".into())
         );
         assert!(validate_payment_method_name("Unassigned", &existing).is_err());
+    }
+
+    #[test]
+    fn change_vs_previous_month() {
+        let up = Change::between(Money(12000), Money(10000), true).unwrap();
+        assert_eq!(up.percent, Some(20));
+        assert_eq!(up.label(), "+$20.00 (+20%) vs. last month");
+        let down = Change::between(Money(7500), Money(10000), true).unwrap();
+        assert_eq!(down.label(), "−$25.00 (−25%) vs. last month");
+        let same = Change::between(Money(100), Money(100), true).unwrap();
+        assert_eq!(same.label(), "No change vs. last month");
+    }
+
+    #[test]
+    fn change_handles_zero_and_negative_previous() {
+        // Previous month had data but this figure was zero: no percentage.
+        let c = Change::between(Money(5000), Money(0), true).unwrap();
+        assert_eq!(c.percent, None);
+        assert_eq!(c.label(), "+$50.00 vs. last month");
+        // Net went from -$100 to +$50: an improvement of 150% of |-100|.
+        let c = Change::between(Money(5000), Money(-10000), true).unwrap();
+        assert_eq!(c.delta, Money(15000));
+        assert_eq!(c.percent, Some(150));
+        // No data last month: nothing to compare with.
+        assert_eq!(Change::between(Money(5000), Money(0), false), None);
+    }
+
+    #[test]
+    fn january_previous_month_wraps() {
+        let jan = Month {
+            year: 2026,
+            month: 1,
+        };
+        assert_eq!(
+            jan.plus(-(TREND_MONTHS - 1)),
+            Month {
+                year: 2025,
+                month: 2
+            }
+        );
+        assert_eq!(
+            jan.prev(),
+            Month {
+                year: 2025,
+                month: 12
+            }
+        );
     }
 }
