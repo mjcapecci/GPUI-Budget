@@ -594,9 +594,102 @@ impl Change {
     }
 }
 
+/// Count and income and expense totals of a list of transactions, such as
+/// the ones shown under the current search and filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListTotals {
+    pub count: usize,
+    pub income: Money,
+    pub expenses: Money,
+}
+
+impl ListTotals {
+    /// Totals the transactions. `kind_of` says whether each counts as income
+    /// or expense; like `MonthSummary`, pending amounts count at their
+    /// estimate, and a transaction of unknown kind is counted but not summed.
+    pub fn of<'a>(
+        transactions: impl IntoIterator<Item = &'a Transaction>,
+        kind_of: impl Fn(&Transaction) -> Option<CategoryKind>,
+    ) -> ListTotals {
+        let mut totals = ListTotals::default();
+        for t in transactions {
+            totals.count += 1;
+            match kind_of(t) {
+                Some(CategoryKind::Income) => totals.income.0 += t.amount.0,
+                Some(CategoryKind::Expense) => totals.expenses.0 += t.amount.0,
+                None => {}
+            }
+        }
+        totals
+    }
+
+    /// "3 transactions", or "1 transaction".
+    pub fn count_label(&self) -> String {
+        match self.count {
+            1 => "1 transaction".to_string(),
+            n => format!("{n} transactions"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn totals_tx(amount: i64, category_id: Option<i64>, pending: bool) -> Transaction {
+        Transaction {
+            id: 0,
+            date: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            amount: Money(amount),
+            category_id,
+            note: String::new(),
+            previous_category: category_id.is_none().then(|| PreviousCategory {
+                name: "Old".into(),
+                kind: CategoryKind::Expense,
+            }),
+            payment_method_id: None,
+            previous_payment_method: None,
+            recurring_id: None,
+            occurrence: None,
+            amount_pending: pending,
+        }
+    }
+
+    /// Category 1 is income; anything else is an expense.
+    fn totals_kind(t: &Transaction) -> Option<CategoryKind> {
+        match t.category_id {
+            Some(1) => Some(CategoryKind::Income),
+            _ => Some(CategoryKind::Expense),
+        }
+    }
+
+    #[test]
+    fn list_totals_empty() {
+        let totals = ListTotals::of(&[], totals_kind);
+        assert_eq!(totals, ListTotals::default());
+        assert_eq!(totals.count_label(), "0 transactions");
+    }
+
+    #[test]
+    fn list_totals_mixed_pending_and_filtered() {
+        let all = vec![
+            totals_tx(200000, Some(1), false),
+            totals_tx(5000, Some(2), false),
+            totals_tx(7000, Some(3), true),
+            totals_tx(1500, None, false),
+        ];
+        let totals = ListTotals::of(&all, totals_kind);
+        assert_eq!(totals.count, 4);
+        assert_eq!(totals.income, Money(200000));
+        // Pending at its estimate, unassigned by its previous kind.
+        assert_eq!(totals.expenses, Money(13500));
+
+        let shown: Vec<&Transaction> = all.iter().filter(|t| t.category_id == Some(2)).collect();
+        let totals = ListTotals::of(shown, totals_kind);
+        assert_eq!(totals.count_label(), "1 transaction");
+        assert_eq!(totals.income, Money(0));
+        assert_eq!(totals.expenses, Money(5000));
+    }
 
     #[test]
     fn parse_money() {

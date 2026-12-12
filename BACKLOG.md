@@ -9,18 +9,7 @@ A `Blocked` item has a **Blocked:** line saying what it's waiting on.
 
 | ID | Title | Status | Priority |
 | --- | --- | --- | --- |
-| [BUD-9](#bud-9-totals-for-the-shown-transactions) | Totals for the shown transactions | To do | Low |
 | [BUD-10](#bud-10-visual-refresh) | Visual refresh | In progress | Low |
-
----
-
-## BUD-9: Totals for the shown transactions
-
-**Status:** To do · **Priority:** Low
-
-**Acceptance criteria:**
-- [ ] A footer under the transaction list with the count, income and
-      expense totals of the transactions shown. Most useful after BUD-2.
 
 ---
 
@@ -62,6 +51,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
+| BUD-9 | Totals for the shown transactions | 2026-12-12 | #15 |
 | BUD-7 | Month-over-month trends | 2026-12-12 | #14 |
 | BUD-6 | Rename categories and payment methods | 2026-12-12 | #13 |
 | BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
@@ -70,6 +60,16 @@ list.
 | BUD-3 | Recurring transactions | 2026-10-18 | #6 |
 | BUD-2 | Search and filter transactions | 2026-10-17 | #5 |
 | BUD-1 | Undo transaction delete | 2026-10-17 | `undo-delete` |
+
+### BUD-9: Totals for the shown transactions
+
+**Status:** Done · **Priority:** Low
+
+**Shipped:**
+- [x] A footer under the transaction list with the count, income and
+      expense totals of the transactions shown (after search and filters).
+      Pending amounts count at their estimate and unassigned transactions
+      by their previous kind, as on Summary.
 
 ### BUD-7: Month-over-month trends
 
