@@ -19,8 +19,8 @@ use super::{
     text_input, truncated_text,
 };
 use crate::model::{
-    Category, CategoryKind, DueTransaction, Frequency, Money, Month, PaymentMethod, Transaction,
-    TransactionInput, UNASSIGNED,
+    Category, CategoryKind, DueTransaction, Frequency, ListTotals, Money, Month, PaymentMethod,
+    Transaction, TransactionInput, UNASSIGNED,
 };
 use crate::state::{AppState, Repeat};
 
@@ -1449,6 +1449,7 @@ impl TransactionsView {
             .collect();
         // Stable, so ties keep the loaded newest-first order.
         transactions.sort_by(|a, b| self.sort.compare(state, a, b));
+        let totals = ListTotals::of(transactions.iter().copied(), |t| state.kind_of(t));
         // Sorted by date, the list reads as days under headings.
         let rows: Vec<AnyElement> = if self.sort.column == SortColumn::Date {
             transactions
@@ -1488,17 +1489,21 @@ impl TransactionsView {
                         .child(empty_message),
                 )
             })
-            .when(!empty, |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .border_t_1()
-                        .border_color(cx.theme().border.opacity(0.6))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Click a transaction to edit it."),
-                )
-            })
+            .child(
+                h_flex()
+                    .p_3()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(totals.count_label())
+                    .when(!empty, |this| {
+                        this.child(format!("Income {}", totals.income))
+                            .child(format!("Expenses {}", totals.expenses))
+                            .child("Click a transaction to edit it.")
+                    }),
+            )
     }
 }
 
