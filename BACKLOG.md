@@ -62,7 +62,7 @@ list.
 
 | ID | Title | Completed | Branch / PR |
 | --- | --- | --- | --- |
-| BUD-7 | Month-over-month trends | 2026-12-12 | #TBD |
+| BUD-7 | Month-over-month trends | 2026-12-12 | #14 |
 | BUD-6 | Rename categories and payment methods | 2026-12-12 | #13 |
 | BUD-5 | Keyboard shortcuts | 2026-12-12 | #12 |
 | BUD-4 | CSV export and backup/restore | 2026-12-12 | #11 |
