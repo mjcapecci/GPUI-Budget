@@ -5,7 +5,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::text_input;
+use super::{card, card_title, text_input};
 use crate::model::{CategoryKind, UNASSIGNED, validate_category_name};
 use crate::state::AppState;
 
@@ -118,7 +118,6 @@ impl CategoriesView {
         };
         v_flex()
             .gap_1()
-            .pb_2()
             .child(
                 h_flex()
                     .gap_2()
@@ -201,11 +200,11 @@ impl CategoriesView {
 
                 h_flex()
                     .gap_4()
-                    .px_3()
+                    .px_4()
                     .py_2()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
                     .when(confirming, |this| this.bg(theme.list_active))
                     .child(
                         div()
@@ -218,6 +217,7 @@ impl CategoriesView {
                         div()
                             .w(px(120.))
                             .text_right()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(transactions_label(count)),
                     )
@@ -231,25 +231,22 @@ impl CategoriesView {
             CategoryKind::Income => ("Income categories", "No income categories yet."),
         };
         let none = rows.is_empty();
-        v_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(add)
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .children(rows)
-                    .when(none, |this| {
-                        this.child(
-                            div()
-                                .p_3()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(empty),
-                        )
-                    }),
-            )
+        card(cx)
+            .flex_none()
+            .overflow_hidden()
+            .child(v_flex().gap_3().p_4().child(card_title(title)).child(add))
+            .child(v_flex().children(rows).when(none, |this| {
+                this.child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(empty),
+                )
+            }))
     }
 }
 
@@ -266,7 +263,7 @@ impl Render for CategoriesView {
             .id("categories")
             .size_full()
             .p_6()
-            .gap_8()
+            .gap_4()
             .overflow_y_scrollbar()
             .child(self.render_section(CategoryKind::Expense, cx))
             .child(self.render_section(CategoryKind::Income, cx))

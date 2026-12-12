@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::categories::transactions_label;
-use super::text_input;
+use super::{card, card_title, text_input};
 use crate::model::{UNASSIGNED, validate_payment_method_name};
 use crate::state::AppState;
 
@@ -75,12 +75,9 @@ impl PaymentMethodsView {
 
     fn render_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Payment methods"),
-            )
+            .gap_3()
+            .p_4()
+            .child(card_title("Payment methods"))
             .child(
                 h_flex()
                     .gap_2()
@@ -165,11 +162,11 @@ impl PaymentMethodsView {
 
                 h_flex()
                     .gap_4()
-                    .px_3()
+                    .px_4()
                     .py_2()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
                     .when(confirming, |this| this.bg(theme.list_active))
                     .child(
                         div()
@@ -182,6 +179,7 @@ impl PaymentMethodsView {
                         div()
                             .w(px(120.))
                             .text_right()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(transactions_label(count)),
                     )
@@ -196,14 +194,14 @@ impl PaymentMethodsView {
             .id("payment-methods-list")
             .flex_1()
             .min_h_0()
-            .border_t_1()
-            .border_color(theme.border)
             .overflow_y_scrollbar()
             .children(rows)
             .when(empty, |this| {
                 this.child(
                     div()
                         .p_6()
+                        .border_t_1()
+                        .border_color(theme.border.opacity(0.6))
                         .text_center()
                         .text_color(theme.muted_foreground)
                         .child("Add the cards and accounts you pay with to track what each one owes."),
@@ -211,7 +209,7 @@ impl PaymentMethodsView {
             })
             .when(unassigned > 0, |this| {
                 this.child(
-                    div().p_3().text_sm().text_color(theme.muted_foreground).child(format!(
+                    div().px_4().py_3().border_t_1().border_color(theme.border.opacity(0.6)).text_sm().text_color(theme.muted_foreground).child(format!(
                         "{} {} from deleted payment methods. Re-add a deleted payment method with the \
                          same name to move its transactions back, or edit them on the Transactions page.",
                         transactions_label(unassigned),
@@ -224,11 +222,12 @@ impl PaymentMethodsView {
 
 impl Render for PaymentMethodsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .p_6()
-            .gap_4()
-            .child(self.render_form(cx))
-            .child(self.render_list(cx))
+        v_flex().size_full().p_6().child(
+            card(cx)
+                .max_h_full()
+                .overflow_hidden()
+                .child(self.render_form(cx))
+                .child(self.render_list(cx)),
+        )
     }
 }

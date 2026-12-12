@@ -111,10 +111,41 @@ impl AppView {
             Page::Transactions => self.state.read(cx).pending.len(),
             _ => 0,
         };
+        let theme = cx.theme();
+        let selected = self.page == page;
+        // The selected page sits on a raised chip with an accent bar.
+        let style = if selected {
+            ButtonCustomVariant::new(cx)
+                .color(theme.sidebar_accent)
+                .foreground(theme.sidebar_accent_foreground)
+                .hover(theme.sidebar_accent)
+                .active(theme.sidebar_accent)
+                .shadow(true)
+        } else {
+            ButtonCustomVariant::new(cx)
+                .foreground(theme.sidebar_foreground)
+                .hover(theme.sidebar_accent.opacity(0.6))
+                .active(theme.sidebar_accent)
+        };
         // Button centers its label, so pass it as a full-width child instead.
         Button::new(page.label())
             .accessibility_label(page.label())
-            .child(div().flex_1().min_w_0().truncate().child(page.label()))
+            .custom(style)
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(14.))
+                    .rounded_full()
+                    .when(selected, |this| this.bg(theme.primary)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                    .child(page.label()),
+            )
             .when(pending > 0, |this| {
                 this.child(
                     div()
@@ -122,19 +153,12 @@ impl AppView {
                         .rounded_full()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .bg(cx.theme().warning)
-                        .text_color(cx.theme().warning_foreground)
+                        .bg(theme.warning)
+                        .text_color(theme.warning_foreground)
                         .child(pending.to_string()),
                 )
             })
             .w_full()
-            .map(|b| {
-                if self.page == page {
-                    b.secondary()
-                } else {
-                    b.ghost()
-                }
-            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.page = page;
                 if page == Page::Import {
@@ -145,21 +169,41 @@ impl AppView {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         v_flex()
-            .w(px(180.))
+            .w(px(184.))
             .h_full()
             .p_3()
-            .gap_1()
-            .bg(cx.theme().sidebar)
+            .gap_0p5()
+            .bg(theme.sidebar)
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.sidebar_border)
             .child(
-                div()
+                h_flex()
                     .px_2()
-                    .pb_3()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Budget"),
+                    .pt_1()
+                    .pb_4()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child("$"),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Budget"),
+                    ),
             )
             .children(Page::MAIN.map(|page| self.render_nav_button(page, cx)))
             .child(div().flex_1())
@@ -173,8 +217,6 @@ impl AppView {
             .px_6()
             .gap_3()
             .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
                 div()
                     .text_xl()
@@ -190,11 +232,17 @@ impl AppView {
     fn render_month_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let month = self.state.read(cx).month;
         h_flex()
-            .gap_3()
+            .gap_1()
+            .p_0p5()
             .items_center()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().group_box)
             .child(
                 Button::new("prev-month")
-                    .outline()
+                    .ghost()
+                    .compact()
                     .label("‹")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state
@@ -203,14 +251,16 @@ impl AppView {
             )
             .child(
                 div()
-                    .min_w(px(140.))
+                    .min_w(px(130.))
                     .text_center()
+                    .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .child(month.label()),
             )
             .child(
                 Button::new("next-month")
-                    .outline()
+                    .ghost()
+                    .compact()
                     .label("›")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state
@@ -247,10 +297,14 @@ impl Render for AppView {
                         this.child(
                             div()
                                 .mx_6()
-                                .mt_3()
-                                .p_2()
-                                .rounded_md()
-                                .bg(cx.theme().danger.opacity(0.15))
+                                .mb_2()
+                                .px_3()
+                                .py_2()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().danger.opacity(0.4))
+                                .bg(cx.theme().danger.opacity(0.1))
+                                .text_sm()
                                 .text_color(cx.theme().danger)
                                 .child(format!("Database error: {error}")),
                         )
