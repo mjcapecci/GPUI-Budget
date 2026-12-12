@@ -5,7 +5,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{CategoriesView, PaymentMethodsView, field};
+use super::{CategoriesView, PaymentMethodsView, card, card_title, field};
 use crate::import::API_KEY_ENV;
 use crate::state::AppState;
 
@@ -83,15 +83,12 @@ impl SettingsView {
         let env_note = (self.state.read(cx).saved_api_key().is_none()
             && std::env::var(API_KEY_ENV).is_ok_and(|k| !k.trim().is_empty()))
         .then(|| format!("Using the key from the {API_KEY_ENV} environment variable."));
-        v_flex()
-            .p_6()
+        card(cx)
+            .m_6()
+            .p_4()
             .gap_3()
             .max_w(px(560.))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Anthropic API key"),
-            )
+            .child(card_title("Anthropic API key"))
             .child(div().text_sm().text_color(muted).child(
                 "Importing reads screenshots of transactions with Claude, so each \
                  screenshot is sent to Anthropic's API. Create a key at \
@@ -133,10 +130,12 @@ impl SettingsView {
                     this.state.update(cx, |s, cx| s.set_theme_mode(mode, cx));
                 }))
         };
-        v_flex()
-            .p_6()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Theme"))
+        card(cx)
+            .m_6()
+            .p_4()
+            .gap_3()
+            .max_w(px(560.))
+            .child(card_title("Theme"))
             .child(
                 h_flex()
                     .gap_1()

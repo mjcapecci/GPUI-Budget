@@ -7,7 +7,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::ShowCategory;
+use super::{ShowCategory, card, card_title, signed_amount, tabular_figures};
 use crate::model::{Money, UNASSIGNED};
 use crate::state::AppState;
 
@@ -35,17 +35,15 @@ impl SummaryView {
 
 impl EventEmitter<ShowCategory> for SummaryView {}
 
-fn stat_card(label: &'static str, value: Money, color: Hsla, cx: &App) -> impl IntoElement {
-    v_flex()
+fn stat_card(label: &'static str, value: String, color: Hsla, cx: &App) -> impl IntoElement {
+    card(cx)
         .flex_1()
         .gap_1()
         .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
-                .text_sm()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )
@@ -53,8 +51,9 @@ fn stat_card(label: &'static str, value: Money, color: Hsla, cx: &App) -> impl I
             div()
                 .text_2xl()
                 .font_weight(FontWeight::SEMIBOLD)
+                .font_features(tabular_figures())
                 .text_color(color)
-                .child(value.to_string()),
+                .child(value),
         )
 }
 
@@ -62,10 +61,10 @@ fn stat_card(label: &'static str, value: Money, color: Hsla, cx: &App) -> impl I
 fn payment_row(name: SharedString, spent: Money, muted: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
-        .px_3()
+        .px_4()
         .py_2()
-        .border_b_1()
-        .border_color(theme.border)
+        .border_t_1()
+        .border_color(theme.border.opacity(0.6))
         .child(
             div()
                 .flex_1()
@@ -79,6 +78,7 @@ fn payment_row(name: SharedString, spent: Money, muted: bool, cx: &App) -> impl 
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
+                .font_features(tabular_figures())
                 .when(spent.0 == 0, |this| this.text_color(theme.muted_foreground))
                 .child(spent.to_string()),
         )
@@ -176,22 +176,29 @@ impl Render for SummaryView {
         v_flex()
             .id("summary")
             .size_full()
-            .p_6()
-            .gap_6()
+            .px_6()
+            .pt_1()
+            .pb_6()
+            .gap_4()
             .overflow_y_scrollbar()
             .child(
                 h_flex()
                     .gap_4()
-                    .child(stat_card("Income", summary.income, theme.success, cx))
                     .child(stat_card(
-                        "Expenses",
-                        summary.expenses,
+                        "INCOME",
+                        summary.income.to_string(),
+                        theme.success,
+                        cx,
+                    ))
+                    .child(stat_card(
+                        "EXPENSES",
+                        summary.expenses.to_string(),
                         theme.foreground,
                         cx,
                     ))
                     .child(stat_card(
-                        "Net",
-                        net,
+                        "NET",
+                        signed_amount(Money(net.0.abs()), net.0 >= 0),
                         if net.0 < 0 {
                             theme.danger
                         } else {
@@ -201,39 +208,49 @@ impl Render for SummaryView {
                     )),
             )
             .child(
-                v_flex()
+                card(cx)
+                    .flex_none()
                     .gap_3()
+                    .p_4()
                     .child(
                         h_flex()
                             .justify_between()
+                            .child(card_title("Spending by category"))
                             .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Spending by category"),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                                "Red bars are over budget · Click a bar to see its transactions",
-                            )),
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(legend("Within budget", normal))
+                                    .child(legend("Over budget", danger))
+                                    .child("Click a bar to see its transactions"),
+                            ),
                     )
                     .child(chart),
             )
             .when(!payment_rows.is_empty(), |this| {
                 this.child(
-                    v_flex()
-                        .gap_3()
+                    card(cx)
+                        .flex_none()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Spending by payment method"),
+                                .px_4()
+                                .pt_4()
+                                .pb_3()
+                                .child(card_title("Spending by payment method")),
                         )
-                        .child(
-                            v_flex()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(theme.border)
-                                .children(payment_rows),
-                        ),
+                        .children(payment_rows),
                 )
             })
     }
+}
+
+/// A colored square and its label in the chart's legend.
+fn legend(label: &'static str, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(div().size_2().rounded_sm().bg(color))
+        .child(label)
 }
