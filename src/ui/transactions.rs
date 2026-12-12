@@ -620,6 +620,8 @@ impl TransactionsView {
             None => (t.amount.to_plain(), "0.00".to_string()),
         };
         self.editing = Some(id);
+        // Keep focus inside the page so Esc reaches `cancel_edit`.
+        self.amount.update(cx, |i, cx| i.focus(window, cx));
         self.editing_series = t
             .recurring_id
             .filter(|id| self.state.read(cx).recurring(*id).is_some());
@@ -658,7 +660,6 @@ impl TransactionsView {
             self.state.update(cx, |s, cx| s.set_month(month, cx));
         }
         self.start_edit(id, window, cx);
-        self.amount.update(cx, |i, cx| i.focus(window, cx));
     }
 
     /// Start a new entry with the cursor in the Amount field, dropping any

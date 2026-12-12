@@ -139,7 +139,7 @@ pub(super) fn text_input(state: &Entity<InputState>) -> Div {
 pub(super) fn hint(id: &'static str, text: &'static str, child: Div) -> Stateful<Div> {
     div()
         .id(id)
-        .child(child)
+        .child(child.w_full())
         .tooltip(move |window, cx| Tooltip::new(text).build(window, cx))
 }
 

@@ -105,7 +105,7 @@ list.
 - [x] ⌘[ / ⌘] previous and next month (on pages that show a month).
 - [x] ⌘N focuses the Amount field for a new transaction, dropping any edit.
 - [x] Esc cancels an edit.
-- [x] ⌘1–⌘4 switch sidebar pages (⌘5 opens Summary too).
+- [x] ⌘1–⌘4 switch sidebar pages (⌘5 for Summary, the fifth sidebar page).
 - [x] ⌘F focuses search.
 - [x] Shortcuts are shown in tooltips.
 

@@ -85,6 +85,9 @@ impl Page {
 /// Top-level window view: sidebar navigation, month switcher and the active page.
 pub struct AppView {
     state: Entity<AppState>,
+    /// Focused when no page field is, so window-wide shortcuts always have a
+    /// dispatch path.
+    focus_handle: FocusHandle,
     page: Page,
     transactions: Entity<TransactionsView>,
     recurring: Entity<RecurringView>,
@@ -115,7 +118,10 @@ impl AppView {
             |this, _, ShowCategory(category), window, cx| this.show_category(*category, window, cx),
         )
         .detach();
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         Self {
+            focus_handle,
             transactions: cx.new(|cx| TransactionsView::new(state.clone(), window, cx)),
             recurring: cx.new(|cx| RecurringView::new(state.clone(), window, cx)),
             import: cx.new(|cx| ImportView::new(state.clone(), window, cx)),
@@ -135,6 +141,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.page = Page::Transactions;
+        window.focus(&self.focus_handle, cx);
         self.transactions
             .update(cx, |v, cx| v.show_category(category, window, cx));
         cx.notify();
@@ -142,6 +149,8 @@ impl AppView {
 
     fn go_to(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        // The page being replaced may have held focus; fall back to the root.
+        window.focus(&self.focus_handle, cx);
         if page == Page::Import {
             self.import.update(cx, |v, cx| v.focus(window, cx));
         }
@@ -380,6 +389,7 @@ impl Render for AppView {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &PreviousMonth, _, cx| this.step_month(false, cx)))
             .on_action(cx.listener(|this, _: &NextMonth, _, cx| this.step_month(true, cx)))
             .on_action(cx.listener(|this, _: &NewTransaction, window, cx| {
